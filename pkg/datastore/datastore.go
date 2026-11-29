@@ -13,10 +13,13 @@ import (
 )
 
 var (
-	bucketConfig  = []byte("config")
-	bucketRecords = []byte("records")
+	bucketConfig       = []byte("config")
+	bucketRecords      = []byte("records")
+	bucketScanSignals  = []byte("scan_signals")
+	bucketScanBaseline = []byte("scan_baseline")
 
-	configKey = []byte("system")
+	configKey   = []byte("system")
+	baselineKey = []byte("spurious_list")
 )
 
 type Config struct {
@@ -54,6 +57,47 @@ type Config struct {
 
 	// Data storage
 	DataDir string `json:"data_dir"`
+
+	// Idle Spectrum Scanner settings
+	AutoScan           bool    `json:"auto_scan"`
+	ScanStartFreq      int     `json:"scan_start_freq"`
+	ScanEndFreq        int     `json:"scan_end_freq"`
+	ScanSNRThreshold   float64 `json:"scan_snr_threshold"`
+	ScanPreemptMinutes int     `json:"scan_preempt_minutes"`
+	ScanCaptureSec     int     `json:"scan_capture_sec"`
+}
+
+// ScanSignal represents an aggregated artificial RF signal discovered during idle spectrum scanning.
+type ScanSignal struct {
+	ID                    string    `json:"id"`
+	FreqHz                int       `json:"freq_hz"`
+	FirstSeen             time.Time `json:"first_seen"`
+	LastSeen              time.Time `json:"last_seen"`
+	HitCount              int       `json:"hit_count"`
+	MaxSNR                float64   `json:"max_snr"`
+	AvgSNR                float64   `json:"avg_snr"`
+	BandwidthHz           int       `json:"bandwidth_hz"`
+	Flatness              float64   `json:"flatness"`
+	HourlyHits            [24]int   `json:"hourly_hits"`
+	SpectrogramPath       string    `json:"spectrogram_path,omitempty"`
+	SpectrogramCapturedAt time.Time `json:"spectrogram_captured_at,omitempty"`
+	BandAllocation        string    `json:"band_allocation,omitempty"`
+	BandCategory          string    `json:"band_category,omitempty"`
+	AIAnalyzed            bool      `json:"ai_analyzed"`
+	AIStatus              string    `json:"ai_status,omitempty"` // "known" | "unknown" | "noise" | ""
+	AILabel               string    `json:"ai_label,omitempty"`
+	AIConfidence          string    `json:"ai_confidence,omitempty"` // "high" | "medium" | "low"
+	AIAnalysis            string    `json:"ai_analysis,omitempty"`
+	AIAnalysisDate        time.Time `json:"ai_analysis_date,omitempty"`
+	PendingReobserve      bool      `json:"pending_reobserve,omitempty"`
+}
+
+// BaselineEntry represents a self-generated spurious frequency recorded during dummy-load calibration.
+type BaselineEntry struct {
+	FreqHz    int       `json:"freq_hz"`
+	PeakDB    float64   `json:"peak_db"`
+	SNR       float64   `json:"snr"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type SignalPoint struct {
@@ -157,7 +201,7 @@ func NewStorePath(baseDir string) (*Store, error) {
 
 func (s *Store) initBuckets(baseDir string) error {
 	return s.conn.Update(func(tx *bolt.Tx) error {
-		buckets := [][]byte{bucketConfig, bucketRecords}
+		buckets := [][]byte{bucketConfig, bucketRecords, bucketScanSignals, bucketScanBaseline}
 		for _, b := range buckets {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return fmt.Errorf("failed to create bucket %s: %w", b, err)
@@ -272,6 +316,21 @@ func (s *Store) GetConfig() Config {
 
 	if cfg.ISSRecordMode == "" {
 		cfg.ISSRecordMode = "aprs"
+	}
+	if cfg.ScanStartFreq <= 0 {
+		cfg.ScanStartFreq = 24000000 // 24 MHz (RTL-SDR R820T2 lower bound)
+	}
+	if cfg.ScanEndFreq <= 0 {
+		cfg.ScanEndFreq = 1766000000 // 1766 MHz (RTL-SDR R820T2 upper bound)
+	}
+	if cfg.ScanSNRThreshold <= 0 {
+		cfg.ScanSNRThreshold = 12.0
+	}
+	if cfg.ScanPreemptMinutes <= 0 {
+		cfg.ScanPreemptMinutes = 4
+	}
+	if cfg.ScanCaptureSec <= 0 {
+		cfg.ScanCaptureSec = 10
 	}
 
 	return cfg
@@ -396,5 +455,179 @@ func (s *Store) DeleteRecords(ids []string) error {
 			}
 		}
 		return nil
+	})
+}
+
+func (s *Store) GetScanSignals() []*ScanSignal {
+	if s == nil || s.conn == nil {
+		return []*ScanSignal{}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	signals := []*ScanSignal{}
+	_ = s.conn.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketScanSignals)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			var sig ScanSignal
+			if err := json.Unmarshal(v, &sig); err == nil {
+				signals = append(signals, &sig)
+			}
+			return nil
+		})
+	})
+
+	sort.Slice(signals, func(i, j int) bool {
+		return signals[i].LastSeen.After(signals[j].LastSeen)
+	})
+
+	return signals
+}
+
+func (s *Store) GetScanSignal(id string) (*ScanSignal, bool) {
+	if s == nil || s.conn == nil {
+		return nil, false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var sig ScanSignal
+	var found bool
+	_ = s.conn.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketScanSignals)
+		if b == nil {
+			return nil
+		}
+		data := b.Get([]byte(id))
+		if data == nil {
+			return nil
+		}
+		if err := json.Unmarshal(data, &sig); err == nil {
+			found = true
+		}
+		return nil
+	})
+
+	if !found {
+		return nil, false
+	}
+	return &sig, true
+}
+
+func (s *Store) UpsertScanSignal(sig *ScanSignal) error {
+	if s == nil || s.conn == nil {
+		return fmt.Errorf("datastore is not initialized")
+	}
+	if sig == nil || sig.ID == "" {
+		return fmt.Errorf("invalid scan signal")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.conn.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(bucketScanSignals)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(sig)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(sig.ID), data)
+	})
+}
+
+func (s *Store) DeleteScanSignals(ids []string) error {
+	if s == nil || s.conn == nil {
+		return fmt.Errorf("datastore is not initialized")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.conn.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketScanSignals)
+		if b == nil {
+			return nil
+		}
+		for _, id := range ids {
+			if err := b.Delete([]byte(id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) ClearScanSignals() error {
+	if s == nil || s.conn == nil {
+		return fmt.Errorf("datastore is not initialized")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.conn.Update(func(tx *bolt.Tx) error {
+		if tx.Bucket(bucketScanSignals) != nil {
+			if err := tx.DeleteBucket(bucketScanSignals); err != nil {
+				return err
+			}
+		}
+		_, err := tx.CreateBucketIfNotExists(bucketScanSignals)
+		return err
+	})
+}
+
+func (s *Store) GetScanBaseline() []BaselineEntry {
+	if s == nil || s.conn == nil {
+		return []BaselineEntry{}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var entries []BaselineEntry
+	_ = s.conn.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketScanBaseline)
+		if b == nil {
+			return nil
+		}
+		data := b.Get(baselineKey)
+		if data == nil {
+			return nil
+		}
+		return json.Unmarshal(data, &entries)
+	})
+
+	if entries == nil {
+		return []BaselineEntry{}
+	}
+	return entries
+}
+
+func (s *Store) SaveScanBaseline(entries []BaselineEntry) error {
+	if s == nil || s.conn == nil {
+		return fmt.Errorf("datastore is not initialized")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.conn.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(bucketScanBaseline)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(entries)
+		if err != nil {
+			return err
+		}
+		return b.Put(baselineKey, data)
 	})
 }

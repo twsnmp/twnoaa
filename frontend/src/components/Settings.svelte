@@ -28,7 +28,13 @@
     tuner_gain: 400,
     tuner_gain_auto: false,
     bias_tee: false,
-    sample_rate: 2080000
+    sample_rate: 2080000,
+    auto_scan: false,
+    scan_start_freq: 24000000,
+    scan_end_freq: 1766000000,
+    scan_snr_threshold: 12,
+    scan_preempt_minutes: 4,
+    scan_capture_sec: 10
   })
 
   let saveMsg = $state('')
@@ -429,6 +435,64 @@
           disabled={cfg.tuner_gain_auto}
           class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs font-mono text-cyan-400 focus:outline-none focus:border-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed"
         />
+      </div>
+
+      <!-- Idle Spectrum Scanner Settings -->
+      <div class="pt-3 border-t border-slate-800/80 space-y-3">
+        <label for="auto-scan-checkbox" class="flex items-center gap-3 p-3 bg-slate-950 rounded-xl border border-slate-800 cursor-pointer">
+          <input
+            id="auto-scan-checkbox"
+            type="checkbox"
+            bind:checked={cfg.auto_scan}
+            class="rounded bg-slate-900 border-slate-700 text-cyan-500 focus:ring-cyan-500"
+          />
+          <div>
+            <span class="text-xs font-bold text-slate-200 block">{i18n.t('settings.autoScan')}</span>
+            <span class="text-[10px] text-slate-500 block">{i18n.t('settings.autoScanDesc')}</span>
+          </div>
+        </label>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label for="scan-start-input" class="text-[11px] font-semibold text-slate-400 block mb-1">{i18n.t('settings.scanStartHz')}</label>
+            <input
+              id="scan-start-input"
+              type="number"
+              bind:value={cfg.scan_start_freq}
+              class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+          <div>
+            <label for="scan-end-input" class="text-[11px] font-semibold text-slate-400 block mb-1">{i18n.t('settings.scanEndHz')}</label>
+            <input
+              id="scan-end-input"
+              type="number"
+              bind:value={cfg.scan_end_freq}
+              class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+          <div>
+            <label for="scan-snr-input" class="text-[11px] font-semibold text-slate-400 block mb-1">{i18n.t('settings.scanSNR')}</label>
+            <input
+              id="scan-snr-input"
+              type="number"
+              step="1"
+              bind:value={cfg.scan_snr_threshold}
+              class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+          <div>
+            <label for="scan-preempt-input" class="text-[11px] font-semibold text-slate-400 block mb-1">{i18n.t('settings.scanPreemptMin')}</label>
+            <input
+              id="scan-preempt-input"
+              type="number"
+              min="1"
+              max="15"
+              bind:value={cfg.scan_preempt_minutes}
+              class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+        </div>
       </div>
     </div>
 

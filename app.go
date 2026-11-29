@@ -19,6 +19,7 @@ import (
 	"twnoaa/pkg/decoder"
 	"twnoaa/pkg/dsp"
 	"twnoaa/pkg/logger"
+	"twnoaa/pkg/scanner"
 	"twnoaa/pkg/sdr"
 	"twnoaa/pkg/tracker"
 
@@ -47,6 +48,11 @@ type App struct {
 	sdrAlertMu       sync.RWMutex
 	sdrOpenFailCount int
 	sdrOpenAlert     SDRAlert
+	scanner          *scanner.Scanner
+	scanMu           sync.Mutex
+	scanning         bool
+	scanCancel       context.CancelFunc
+	manualMonitor    bool
 }
 
 func NewApp(version, commit string) *App {
@@ -58,6 +64,7 @@ func NewApp(version, commit string) *App {
 
 	tr := tracker.NewTracker()
 	sd := sdr.NewSDR()
+	sc := scanner.NewScanner(sd, st, ai.LookupJapanBand)
 
 	v := resolveAppVersion(version, commit)
 
@@ -95,6 +102,7 @@ func NewApp(version, commit string) *App {
 		store:          st,
 		tracker:        tr,
 		sdrService:     sd,
+		scanner:        sc,
 		recordedPasses: make(map[string]time.Time),
 		version:        v,
 		recentPackets:  recent,
@@ -193,10 +201,13 @@ func (a *App) startup(ctx context.Context) {
 
 	// Start Auto-recording scheduler loop
 	go a.startAutoRecordScheduler()
+	// Start Idle Spectrum Scanner scheduler loop
+	go a.startIdleScannerScheduler()
 }
 
 func (a *App) shutdown(ctx context.Context) {
 	logger.Infof("APP", "Application shutting down")
+	a.stopScannerIfRunning("Application shutting down")
 	a.sdrService.StopStream()
 	if a.store != nil {
 		_ = a.store.Close()
@@ -437,6 +448,11 @@ func (a *App) clearSDROpenFailure() {
 }
 
 func (a *App) StartSDR(freq, sampleRate, gain int, autoGain, forceSim bool) string {
+	a.stopScannerIfRunning("Manual SDR monitor started")
+	a.scanMu.Lock()
+	a.manualMonitor = true
+	a.scanMu.Unlock()
+
 	cfg := a.store.GetConfig()
 	err := a.sdrService.StartStream(freq, sampleRate, gain, autoGain, cfg.BiasTee, forceSim)
 	if err != nil {
@@ -506,6 +522,9 @@ func (a *App) SetSDRBiasTee(enable bool) string {
 }
 
 func (a *App) StopSDR() string {
+	a.scanMu.Lock()
+	a.manualMonitor = false
+	a.scanMu.Unlock()
 	a.sdrService.StopStream()
 	return "SDR stream stopped"
 }
@@ -526,6 +545,8 @@ func (a *App) StartRecordingAndDecode(satName string, freq int, durationSec int,
 	}
 	a.recording = true
 	a.recMu.Unlock()
+
+	a.stopScannerIfRunning("Satellite recording started")
 
 	go func() {
 		cfg := a.store.GetConfig()

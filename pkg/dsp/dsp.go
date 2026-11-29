@@ -960,3 +960,117 @@ func calculateRealAudioSpectrumBins(samples []float64, numBins int) (normBins, d
 	return normBins, dbBins
 }
 
+// fftIterative computes an in-place Radix-2 Cooley-Tukey FFT on a power-of-2 slice.
+func fftIterative(x []complex128) []complex128 {
+	n := len(x)
+	out := make([]complex128, n)
+	copy(out, x)
+	if n <= 1 {
+		return out
+	}
+
+	// Bit-reversal permutation
+	j := 0
+	for i := 1; i < n; i++ {
+		bit := n >> 1
+		for ; j&bit != 0; bit >>= 1 {
+			j ^= bit
+		}
+		j ^= bit
+		if i < j {
+			out[i], out[j] = out[j], out[i]
+		}
+	}
+
+	// Butterfly stages
+	for size := 2; size <= n; size <<= 1 {
+		half := size >> 1
+		angleStep := -2.0 * math.Pi / float64(size)
+		wStep := cmplx.Rect(1, angleStep)
+		for start := 0; start < n; start += size {
+			w := complex(1, 0)
+			for k := 0; k < half; k++ {
+				u := out[start+k]
+				t := w * out[start+k+half]
+				out[start+k] = u + t
+				out[start+k+half] = u - t
+				w *= wStep
+			}
+		}
+	}
+	return out
+}
+
+// CalculateRawPowerSpectrumDB computes an unclipped, fftshift-ed power spectrum in dBFS
+// for wideband spectrum scanning and signal detection.
+func CalculateRawPowerSpectrumDB(buf []byte, numBins int) []float64 {
+	if numBins < 64 {
+		numBins = 2048
+	}
+	// Ensure power of 2
+	p2 := 64
+	for p2 < numBins {
+		p2 <<= 1
+	}
+	numBins = p2
+
+	numSamples := len(buf) / 2
+	if numSamples < numBins {
+		out := make([]float64, numBins)
+		for i := range out {
+			out[i] = -120.0
+		}
+		return out
+	}
+
+	var sumR, sumIm float64
+	for i := 0; i < numSamples; i++ {
+		sumR += (float64(buf[2*i]) - 127.5) / 127.5
+		sumIm += (float64(buf[2*i+1]) - 127.5) / 127.5
+	}
+	meanR := sumR / float64(numSamples)
+	meanIm := sumIm / float64(numSamples)
+
+	blocks := numSamples / numBins
+	if blocks > 16 {
+		blocks = 16
+	}
+
+	hann := make([]float64, numBins)
+	for i := 0; i < numBins; i++ {
+		hann[i] = 0.5 * (1.0 - math.Cos(2.0*math.Pi*float64(i)/float64(numBins-1)))
+	}
+
+	avgPowerLinear := make([]float64, numBins)
+	fftInput := make([]complex128, numBins)
+	normFactor := float64(numBins)
+
+	for b := 0; b < blocks; b++ {
+		base := b * numBins
+		for i := 0; i < numBins; i++ {
+			idx := base + i
+			r := (float64(buf[2*idx]) - 127.5) / 127.5 - meanR
+			im := (float64(buf[2*idx+1]) - 127.5) / 127.5 - meanIm
+			w := hann[i]
+			fftInput[i] = complex(r*w, im*w)
+		}
+
+		fftOut := fftIterative(fftInput)
+
+		half := numBins / 2
+		for i := 0; i < numBins; i++ {
+			shiftedIdx := (i + half) % numBins
+			mag := cmplx.Abs(fftOut[shiftedIdx]) / normFactor
+			avgPowerLinear[i] += mag * mag
+		}
+	}
+
+	binsDB := make([]float64, numBins)
+	for i := 0; i < numBins; i++ {
+		meanP := avgPowerLinear[i] / float64(blocks)
+		binsDB[i] = 10.0 * math.Log10(meanP+1e-12)
+	}
+	return binsDB
+}
+
+

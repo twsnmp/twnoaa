@@ -1,0 +1,361 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	"twnoaa/pkg/ai"
+	"twnoaa/pkg/datastore"
+	"twnoaa/pkg/logger"
+	"twnoaa/pkg/scanner"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+func (a *App) startIdleScannerScheduler() {
+	if a.scanner == nil {
+		return
+	}
+
+	a.scanner.SetCallbacks(
+		func(st scanner.Status) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "scan_status", st)
+			}
+		},
+		func(sig *datastore.ScanSignal) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "scan_signal", sig)
+			}
+		},
+	)
+
+	logger.Infof("SCANNER", "Idle spectrum scanner scheduler started (interval=15s)")
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-a.ctx.Done():
+			a.stopScannerIfRunning("Application shutting down")
+			return
+		case <-ticker.C:
+			cfg := a.store.GetConfig()
+			if !cfg.AutoScan {
+				continue
+			}
+
+			a.recMu.Lock()
+			isRec := a.recording
+			a.recMu.Unlock()
+			if isRec {
+				continue
+			}
+
+			a.scanMu.Lock()
+			isManual := a.manualMonitor
+			isScanning := a.scanning
+			a.scanMu.Unlock()
+			if isManual || isScanning {
+				continue
+			}
+
+			preemptMin := cfg.ScanPreemptMinutes
+			if preemptMin <= 0 {
+				preemptMin = 4
+			}
+			if soon, reason := a.isRecordablePassImminent(cfg, time.Duration(preemptMin)*time.Minute); soon {
+				logger.Debugf("SCANNER", "Deferring idle scan: %s", reason)
+				continue
+			}
+
+			_ = a.startScanInternal(false)
+		}
+	}
+}
+
+func (a *App) isRecordablePassImminent(cfg datastore.Config, margin time.Duration) (bool, string) {
+	if !cfg.AutoRecord || a.tracker == nil {
+		return false, ""
+	}
+	passes, err := a.tracker.GetUpcomingPasses(cfg.ObserverLat, cfg.ObserverLon, cfg.ObserverAlt, 2)
+	if err != nil {
+		return false, ""
+	}
+	now := time.Now()
+	for _, p := range passes {
+		if cfg.BiasTee && p.Frequency > 140000000 {
+			continue
+		}
+		if !isSatMatchISSRecordMode(p.SatName, cfg.ISSRecordMode) {
+			continue
+		}
+		if p.LOS.Before(now) {
+			continue
+		}
+		untilAOS := p.AOS.Sub(now)
+		if untilAOS <= margin {
+			return true, fmt.Sprintf("%s AOS in %ds", p.SatName, int(untilAOS.Seconds()))
+		}
+	}
+	return false, ""
+}
+
+func (a *App) startScanInternal(baselineMode bool) error {
+	a.recMu.Lock()
+	isRec := a.recording
+	a.recMu.Unlock()
+	if isRec {
+		return fmt.Errorf("satellite recording is in progress")
+	}
+
+	a.scanMu.Lock()
+	if a.manualMonitor {
+		a.scanMu.Unlock()
+		return fmt.Errorf("manual SDR monitor is active")
+	}
+	if a.scanning {
+		a.scanMu.Unlock()
+		return fmt.Errorf("spectrum scan is already running")
+	}
+
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	scanCtx, cancel := context.WithCancel(baseCtx)
+	a.scanning = true
+	a.scanCancel = cancel
+	a.scanMu.Unlock()
+
+	cfg := a.store.GetConfig()
+
+	// Background preemption monitor while scanning
+	preemptReasonCh := make(chan string, 1)
+	go func() {
+		monTicker := time.NewTicker(5 * time.Second)
+		defer monTicker.Stop()
+		preemptMin := cfg.ScanPreemptMinutes
+		if preemptMin <= 0 {
+			preemptMin = 4
+		}
+		margin := time.Duration(preemptMin) * time.Minute
+
+		for {
+			select {
+			case <-scanCtx.Done():
+				return
+			case <-monTicker.C:
+				curCfg := a.store.GetConfig()
+				if soon, reason := a.isRecordablePassImminent(curCfg, margin); soon {
+					select {
+					case preemptReasonCh <- reason:
+					default:
+					}
+					logger.Infof("SCANNER", "Preempting scan for upcoming satellite pass: %s", reason)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	go func() {
+		defer func() {
+			cancel()
+			a.scanMu.Lock()
+			a.scanning = false
+			a.scanCancel = nil
+			a.scanMu.Unlock()
+		}()
+
+		err := a.scanner.RunScan(scanCtx, cfg, baselineMode, "Upcoming satellite pass")
+		if err != nil && err != context.Canceled {
+			logger.Warnf("SCANNER", "Scan finished with error: %v", err)
+		}
+	}()
+
+	return nil
+}
+
+func (a *App) stopScannerIfRunning(reason string) {
+	a.scanMu.Lock()
+	isScanning := a.scanning
+	cancel := a.scanCancel
+	a.scanMu.Unlock()
+
+	if !isScanning || cancel == nil {
+		return
+	}
+
+	logger.Infof("SCANNER", "Stopping active scan (%s)", reason)
+	cancel()
+
+	// Wait briefly for the scanner goroutine to release the RTL-SDR device
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		a.scanMu.Lock()
+		stillRunning := a.scanning
+		a.scanMu.Unlock()
+		if !stillRunning {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// --- Wails Frontend Bindings for Spectrum Scanner ---
+
+func (a *App) GetScanSignals() []*datastore.ScanSignal {
+	if a.store == nil {
+		return []*datastore.ScanSignal{}
+	}
+	return a.store.GetScanSignals()
+}
+
+func (a *App) GetScannerStatus() scanner.Status {
+	if a.scanner == nil {
+		return scanner.Status{State: "idle"}
+	}
+	return a.scanner.GetStatus()
+}
+
+func (a *App) GetScanBaseline() []datastore.BaselineEntry {
+	if a.store == nil {
+		return []datastore.BaselineEntry{}
+	}
+	return a.store.GetScanBaseline()
+}
+
+func (a *App) StartManualScan(baselineMode bool) string {
+	if err := a.startScanInternal(baselineMode); err != nil {
+		return fmt.Sprintf("Failed to start scan: %v", err)
+	}
+	if baselineMode {
+		return "Baseline calibration started"
+	}
+	return "Spectrum scan started"
+}
+
+func (a *App) StopManualScan() string {
+	a.stopScannerIfRunning("Stopped by user")
+	return "Spectrum scan stopped"
+}
+
+func (a *App) DeleteScanSignals(ids []string) string {
+	if a.store == nil || len(ids) == 0 {
+		return "No signals selected"
+	}
+	for _, id := range ids {
+		if sig, ok := a.store.GetScanSignal(id); ok && sig.SpectrogramPath != "" {
+			_ = os.Remove(sig.SpectrogramPath)
+		}
+	}
+	if err := a.store.DeleteScanSignals(ids); err != nil {
+		return fmt.Sprintf("Error deleting signals: %v", err)
+	}
+	return fmt.Sprintf("Deleted %d signals", len(ids))
+}
+
+func (a *App) ClearScanSignals() string {
+	if a.store == nil {
+		return "Datastore not initialized"
+	}
+	for _, sig := range a.store.GetScanSignals() {
+		if sig.SpectrogramPath != "" {
+			_ = os.Remove(sig.SpectrogramPath)
+		}
+	}
+	if err := a.store.ClearScanSignals(); err != nil {
+		return fmt.Sprintf("Error clearing signals: %v", err)
+	}
+	return "All scan signals cleared"
+}
+
+func (a *App) RequestSignalReobserve(id string) string {
+	if a.store == nil {
+		return "Datastore not initialized"
+	}
+	sig, ok := a.store.GetScanSignal(id)
+	if !ok {
+		return "Signal not found"
+	}
+	sig.PendingReobserve = true
+	if err := a.store.UpsertScanSignal(sig); err != nil {
+		return fmt.Sprintf("Error queuing re-observation: %v", err)
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "scan_signal", sig)
+	}
+	return "Queued for next idle scan"
+}
+
+func (a *App) BatchAnalyzeScanSignals(ids []string, lang string) string {
+	if a.store == nil || len(ids) == 0 {
+		return "No signals selected"
+	}
+
+	go func() {
+		cfg := a.store.GetConfig()
+		total := len(ids)
+		ctx := a.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+
+		for i, id := range ids {
+			sig, ok := a.store.GetScanSignal(id)
+			if !ok {
+				continue
+			}
+
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "scan_ai_progress", map[string]interface{}{
+					"total":        total,
+					"current":      i + 1,
+					"current_freq": sig.FreqHz,
+					"done":         false,
+				})
+			}
+
+			res, err := ai.AnalyzeScanSignal(ctx, cfg, sig, lang)
+			if err != nil {
+				logger.Errorf("SCANNER", "AI analysis failed for %.4f MHz: %v", float64(sig.FreqHz)/1e6, err)
+				if a.ctx != nil {
+					runtime.EventsEmit(a.ctx, "scan_ai_progress", map[string]interface{}{
+						"total":        total,
+						"current":      i + 1,
+						"current_freq": sig.FreqHz,
+						"done":         false,
+						"error":        err.Error(),
+					})
+				}
+				continue
+			}
+
+			sig.AIAnalyzed = true
+			sig.AIStatus = res.Status
+			sig.AILabel = res.Label
+			sig.AIConfidence = res.Confidence
+			sig.AIAnalysis = res.AnalysisMD
+			sig.AIAnalysisDate = time.Now()
+			_ = a.store.UpsertScanSignal(sig)
+
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "scan_signal", sig)
+			}
+		}
+
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "scan_ai_progress", map[string]interface{}{
+				"total":   total,
+				"current": total,
+				"done":    true,
+			})
+		}
+	}()
+
+	return fmt.Sprintf("Started batch AI analysis for %d signals", len(ids))
+}

@@ -1,0 +1,628 @@
+<script>
+  import { onMount, onDestroy } from 'svelte'
+  import { marked } from 'marked'
+  import DOMPurify from 'dompurify'
+  import {
+    Radar, Play, Square, ShieldAlert, Bot, Trash2, Search,
+    Radio, RefreshCw, Sparkles, CheckSquare, Square as SquareIcon,
+    HelpCircle, CheckCircle2, VolumeX, Clock, Activity
+  } from '@lucide/svelte'
+  import { i18n } from '../i18n.svelte.js'
+
+  let { onOpenInSDR = () => {} } = $props()
+
+  let signals = $state([])
+  let status = $state({
+    state: 'idle',
+    current_freq_hz: 0,
+    start_freq_hz: 24000000,
+    end_freq_hz: 1766000000,
+    progress_pct: 0,
+    signals_found: 0,
+    last_message: '',
+    preempt_reason: '',
+    baseline_count: 0
+  })
+
+  let selectedIds = $state(new Set())
+  let activeSignal = $state(null)
+  let spectrogramSrc = $state('')
+  let isLoadingSpec = $state(false)
+
+  let searchQuery = $state('')
+  let filterMode = $state('all') // all | unanalyzed | unknown | known | noise | has_spec
+  let sortBy = $state('last_seen') // last_seen | max_snr | hit_count | freq_hz
+
+  let aiProgress = $state({ active: false, total: 0, current: 0, current_freq: 0, error: '' })
+  let actionMsg = $state('')
+
+  const filteredSignals = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase()
+    let list = signals.filter((s) => {
+      if (filterMode === 'unanalyzed' && s.ai_analyzed) return false
+      if (filterMode === 'unknown' && s.ai_status !== 'unknown') return false
+      if (filterMode === 'known' && s.ai_status !== 'known') return false
+      if (filterMode === 'noise' && s.ai_status !== 'noise') return false
+      if (filterMode === 'has_spec' && !s.spectrogram_path) return false
+
+      if (q) {
+        const freqMHz = (s.freq_hz / 1e6).toFixed(4)
+        const alloc = (s.band_allocation || '').toLowerCase()
+        const label = (s.ai_label || '').toLowerCase()
+        if (!freqMHz.includes(q) && !alloc.includes(q) && !label.includes(q)) {
+          return false
+        }
+      }
+      return true
+    })
+
+    list = [...list].sort((a, b) => {
+      if (sortBy === 'max_snr') return (b.max_snr || 0) - (a.max_snr || 0)
+      if (sortBy === 'hit_count') return (b.hit_count || 0) - (a.hit_count || 0)
+      if (sortBy === 'freq_hz') return (a.freq_hz || 0) - (b.freq_hz || 0)
+      return new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime()
+    })
+    return list
+  })
+
+  const allVisibleSelected = $derived(
+    filteredSignals.length > 0 && filteredSignals.every((s) => selectedIds.has(s.id))
+  )
+
+  const unknownCount = $derived(signals.filter((s) => s.ai_status === 'unknown').length)
+  const unanalyzedCount = $derived(signals.filter((s) => !s.ai_analyzed).length)
+
+  async function loadAll() {
+    if (!window.go?.main?.App) return
+    try {
+      const [sigs, st] = await Promise.all([
+        window.go.main.App.GetScanSignals(),
+        window.go.main.App.GetScannerStatus()
+      ])
+      if (Array.isArray(sigs)) signals = sigs
+      if (st) status = st
+    } catch (err) {
+      console.error('Failed to load scanner data:', err)
+    }
+  }
+
+  onMount(async () => {
+    await loadAll()
+    if (window.runtime?.EventsOn) {
+      window.runtime.EventsOn('scan_status', (st) => {
+        if (st) status = st
+      })
+      window.runtime.EventsOn('scan_signal', (sig) => {
+        if (!sig) return
+        const idx = signals.findIndex((x) => x.id === sig.id)
+        if (idx >= 0) {
+          signals[idx] = sig
+          signals = [...signals]
+        } else {
+          signals = [sig, ...signals]
+        }
+        if (activeSignal && activeSignal.id === sig.id) {
+          activeSignal = sig
+          loadSpectrogram(sig)
+        }
+      })
+      window.runtime.EventsOn('scan_ai_progress', (p) => {
+        if (!p) return
+        if (p.done) {
+          aiProgress = { active: false, total: p.total, current: p.total, current_freq: 0, error: '' }
+          actionMsg = i18n.currentLocale === 'ja' ? 'バッチAI解析が完了しました' : 'Batch AI analysis completed'
+        } else {
+          aiProgress = {
+            active: true,
+            total: p.total || 0,
+            current: p.current || 0,
+            current_freq: p.current_freq || 0,
+            error: p.error || ''
+          }
+        }
+      })
+    }
+  })
+
+  onDestroy(() => {
+    if (window.runtime?.EventsOff) {
+      window.runtime.EventsOff('scan_status')
+      window.runtime.EventsOff('scan_signal')
+      window.runtime.EventsOff('scan_ai_progress')
+    }
+  })
+
+  async function loadSpectrogram(sig) {
+    spectrogramSrc = ''
+    if (!sig?.spectrogram_path || !window.go?.main?.App?.GetImageBase64) return
+    isLoadingSpec = true
+    try {
+      const dataUrl = await window.go.main.App.GetImageBase64(sig.spectrogram_path)
+      if (dataUrl) spectrogramSrc = dataUrl
+    } catch (err) {
+      console.error('Failed to load spectrogram:', err)
+    } finally {
+      isLoadingSpec = false
+    }
+  }
+
+  function selectSignal(sig) {
+    activeSignal = sig
+    loadSpectrogram(sig)
+  }
+
+  function toggleSelect(id, e) {
+    e?.stopPropagation()
+    const next = new Set(selectedIds)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    selectedIds = next
+  }
+
+  function toggleSelectAll() {
+    if (allVisibleSelected) {
+      const next = new Set(selectedIds)
+      for (const s of filteredSignals) next.delete(s.id)
+      selectedIds = next
+    } else {
+      const next = new Set(selectedIds)
+      for (const s of filteredSignals) next.add(s.id)
+      selectedIds = next
+    }
+  }
+
+  async function startScan(baseline = false) {
+    if (!window.go?.main?.App?.StartManualScan) return
+    actionMsg = await window.go.main.App.StartManualScan(baseline)
+  }
+
+  async function stopScan() {
+    if (!window.go?.main?.App?.StopManualScan) return
+    actionMsg = await window.go.main.App.StopManualScan()
+  }
+
+  async function runBatchAI(ids) {
+    if (!ids || ids.length === 0 || !window.go?.main?.App?.BatchAnalyzeScanSignals) return
+    aiProgress = { active: true, total: ids.length, current: 0, current_freq: 0, error: '' }
+    actionMsg = await window.go.main.App.BatchAnalyzeScanSignals(ids, i18n.currentLocale)
+  }
+
+  async function deleteSelected() {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0 || !window.go?.main?.App?.DeleteScanSignals) return
+    actionMsg = await window.go.main.App.DeleteScanSignals(ids)
+    selectedIds = new Set()
+    if (activeSignal && ids.includes(activeSignal.id)) {
+      activeSignal = null
+      spectrogramSrc = ''
+    }
+    await loadAll()
+  }
+
+  async function clearAll() {
+    if (!window.go?.main?.App?.ClearScanSignals) return
+    actionMsg = await window.go.main.App.ClearScanSignals()
+    selectedIds = new Set()
+    activeSignal = null
+    spectrogramSrc = ''
+    signals = []
+  }
+
+  async function requestReobserve(sig) {
+    if (!sig || !window.go?.main?.App?.RequestSignalReobserve) return
+    actionMsg = await window.go.main.App.RequestSignalReobserve(sig.id)
+  }
+
+  function renderMD(md) {
+    if (!md) return ''
+    return DOMPurify.sanitize(marked.parse(md))
+  }
+
+  function formatTime(ts) {
+    if (!ts) return '-'
+    const d = new Date(ts)
+    if (isNaN(d.getTime())) return '-'
+    return d.toLocaleString(i18n.currentLocale === 'ja' ? 'ja-JP' : 'en-US', {
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+    })
+  }
+
+  const isRunning = $derived(
+    status.state === 'scanning' || status.state === 'capturing' || status.state === 'calibrating'
+  )
+</script>
+
+<div class="h-full flex flex-col bg-slate-950 text-slate-100 p-4 gap-3 overflow-hidden">
+  <!-- Top Control & Status Bar -->
+  <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 shrink-0">
+    <div class="flex items-center gap-3 min-w-0">
+      <div class="p-2.5 rounded-xl border {isRunning ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400' : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-400'}">
+        <Radar class="w-5 h-5 {isRunning ? 'animate-spin' : ''}" />
+      </div>
+      <div class="min-w-0">
+        <div class="flex items-center gap-2 flex-wrap">
+          <h2 class="text-sm font-bold text-slate-100">{i18n.t('scanner.title')}</h2>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border
+            {status.state === 'scanning' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
+             status.state === 'capturing' ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' :
+             status.state === 'calibrating' ? 'bg-purple-500/20 text-purple-300 border-purple-500/40' :
+             status.state === 'preempted' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
+             'bg-slate-800 text-slate-400 border-slate-700'}">
+            {status.state}
+          </span>
+          <span class="text-[11px] font-mono text-slate-400">
+            {i18n.t('scanner.baselineCount', { count: status.baseline_count || 0 })}
+          </span>
+        </div>
+        <div class="text-xs text-slate-400 mt-0.5 truncate">
+          {#if status.last_message}
+            {status.last_message}
+          {:else}
+            {i18n.t('scanner.subtitle')}
+          {/if}
+          {#if status.state === 'preempted' && status.preempt_reason}
+            <span class="text-rose-300 ml-2">({status.preempt_reason})</span>
+          {/if}
+        </div>
+        {#if isRunning}
+          <div class="w-64 h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
+            <div class="h-full bg-cyan-500 transition-all duration-300" style="width: {status.progress_pct || 0}%"></div>
+          </div>
+        {/if}
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 flex-wrap">
+      {#if !isRunning}
+        <button
+          onclick={() => startScan(false)}
+          class="px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-cyan-600/20 cursor-pointer transition-all"
+        >
+          <Play class="w-3.5 h-3.5" />
+          {i18n.t('scanner.startScan')}
+        </button>
+        <button
+          onclick={() => startScan(true)}
+          class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-purple-300 border border-purple-500/30 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all"
+          title={i18n.t('scanner.baselineHint')}
+        >
+          <ShieldAlert class="w-3.5 h-3.5" />
+          {i18n.t('scanner.calibrateBaseline')}
+        </button>
+      {:else}
+        <button
+          onclick={stopScan}
+          class="px-3.5 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all"
+        >
+          <Square class="w-3.5 h-3.5" />
+          {i18n.t('scanner.stopScan')}
+        </button>
+      {/if}
+
+      <button
+        onclick={() => runBatchAI(Array.from(selectedIds))}
+        disabled={selectedIds.size === 0 || aiProgress.active}
+        class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-indigo-600/20 cursor-pointer transition-all"
+      >
+        <Bot class="w-3.5 h-3.5" />
+        {i18n.t('scanner.batchAnalyze', { count: selectedIds.size })}
+      </button>
+
+      {#if selectedIds.size > 0}
+        <button
+          onclick={deleteSelected}
+          class="px-3 py-2 bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-500/30 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all"
+        >
+          <Trash2 class="w-3.5 h-3.5" />
+          {selectedIds.size}
+        </button>
+      {/if}
+    </div>
+  </div>
+
+  {#if aiProgress.active}
+    <div class="bg-indigo-950/60 border border-indigo-500/40 rounded-xl px-4 py-2 flex items-center justify-between text-xs text-indigo-200 shrink-0">
+      <div class="flex items-center gap-2">
+        <Sparkles class="w-4 h-4 text-indigo-400 animate-pulse" />
+        <span>
+          {i18n.t('scanner.aiAnalyzingProgress', {
+            current: aiProgress.current,
+            total: aiProgress.total,
+            freq: aiProgress.current_freq ? (aiProgress.current_freq / 1e6).toFixed(4) : '...'
+          })}
+        </span>
+        {#if aiProgress.error}
+          <span class="text-rose-300 ml-2">({aiProgress.error})</span>
+        {/if}
+      </div>
+      <div class="w-40 h-1.5 bg-indigo-950 rounded-full overflow-hidden">
+        <div class="h-full bg-indigo-400 transition-all" style="width: {aiProgress.total ? (aiProgress.current / aiProgress.total) * 100 : 0}%"></div>
+      </div>
+    </div>
+  {:else if actionMsg}
+    <div class="bg-slate-900/70 border border-slate-800 rounded-xl px-4 py-1.5 flex items-center justify-between text-xs text-slate-300 shrink-0">
+      <span>{actionMsg}</span>
+      <button onclick={() => actionMsg = ''} class="text-slate-500 hover:text-slate-300 cursor-pointer">×</button>
+    </div>
+  {/if}
+
+  <!-- Filter & Summary Bar -->
+  <div class="flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <div class="flex items-center gap-2 flex-wrap">
+      <div class="relative">
+        <Search class="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+        <input
+          type="text"
+          bind:value={searchQuery}
+          placeholder={i18n.t('scanner.searchPlaceholder')}
+          class="bg-slate-900 border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 w-56"
+        />
+      </div>
+
+      <select
+        bind:value={filterMode}
+        class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+      >
+        <option value="all">{i18n.t('scanner.filterAll')} ({signals.length})</option>
+        <option value="unknown">{i18n.t('scanner.filterUnknown')} ({unknownCount})</option>
+        <option value="unanalyzed">{i18n.t('scanner.filterUnanalyzed')} ({unanalyzedCount})</option>
+        <option value="known">{i18n.t('scanner.filterKnown')}</option>
+        <option value="noise">{i18n.t('scanner.filterNoise')}</option>
+        <option value="has_spec">{i18n.t('scanner.filterHasSpec')}</option>
+      </select>
+
+      <select
+        bind:value={sortBy}
+        class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+      >
+        <option value="last_seen">{i18n.t('scanner.sortLastSeen')}</option>
+        <option value="max_snr">{i18n.t('scanner.sortMaxSNR')}</option>
+        <option value="hit_count">{i18n.t('scanner.sortHitCount')}</option>
+        <option value="freq_hz">{i18n.t('scanner.sortFreq')}</option>
+      </select>
+    </div>
+
+    {#if signals.length > 0}
+      <button
+        onclick={clearAll}
+        class="px-2.5 py-1.5 text-[11px] text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+      >
+        {i18n.t('scanner.clearAll')}
+      </button>
+    {/if}
+  </div>
+
+  <!-- Main Split View: Signal List & Detail Inspector -->
+  <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 overflow-hidden">
+    <!-- Left: Signal Table -->
+    <div class="{activeSignal ? 'lg:col-span-7' : 'lg:col-span-12'} bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden flex flex-col">
+      <div class="overflow-auto flex-1">
+        <table class="w-full text-left border-collapse">
+          <thead class="bg-slate-950/90 sticky top-0 z-10 text-[11px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-800">
+            <tr>
+              <th class="p-3 w-9">
+                <button onclick={toggleSelectAll} class="text-slate-400 hover:text-cyan-400 cursor-pointer">
+                  {#if allVisibleSelected}
+                    <CheckSquare class="w-4 h-4 text-cyan-400" />
+                  {:else}
+                    <SquareIcon class="w-4 h-4" />
+                  {/if}
+                </button>
+              </th>
+              <th class="p-3">{i18n.t('scanner.colFreq')}</th>
+              <th class="p-3">{i18n.t('scanner.colAllocation')}</th>
+              <th class="p-3 text-right">{i18n.t('scanner.colSNR')}</th>
+              <th class="p-3 text-right">{i18n.t('scanner.colBW')}</th>
+              <th class="p-3 text-right">{i18n.t('scanner.colHits')}</th>
+              <th class="p-3">{i18n.t('scanner.colAI')}</th>
+              <th class="p-3">{i18n.t('scanner.colLastSeen')}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800/70 text-xs">
+            {#if filteredSignals.length === 0}
+              <tr>
+                <td colspan="8" class="p-10 text-center text-slate-500">
+                  {i18n.t('scanner.emptyList')}
+                </td>
+              </tr>
+            {:else}
+              {#each filteredSignals as sig (sig.id)}
+                <tr
+                  onclick={() => selectSignal(sig)}
+                  class="hover:bg-slate-800/60 cursor-pointer transition-colors {activeSignal?.id === sig.id ? 'bg-cyan-950/40' : ''}"
+                >
+                  <td class="p-3" onclick={(e) => toggleSelect(sig.id, e)}>
+                    {#if selectedIds.has(sig.id)}
+                      <CheckSquare class="w-4 h-4 text-cyan-400" />
+                    {:else}
+                      <SquareIcon class="w-4 h-4 text-slate-600 hover:text-slate-400" />
+                    {/if}
+                  </td>
+                  <td class="p-3 font-mono font-bold text-cyan-300 whitespace-nowrap">
+                    {(sig.freq_hz / 1e6).toFixed(4)} MHz
+                    {#if sig.spectrogram_path}
+                      <span class="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-amber-400" title="Spectrogram saved"></span>
+                    {/if}
+                  </td>
+                  <td class="p-3 text-slate-300 max-w-[180px] truncate" title={sig.band_allocation}>
+                    {sig.band_allocation || '-'}
+                  </td>
+                  <td class="p-3 text-right font-mono font-semibold text-emerald-400">
+                    +{sig.max_snr?.toFixed(1)} dB
+                  </td>
+                  <td class="p-3 text-right font-mono text-slate-400">
+                    {(sig.bandwidth_hz / 1000).toFixed(1)} kHz
+                  </td>
+                  <td class="p-3 text-right font-mono text-slate-300">
+                    {sig.hit_count}
+                  </td>
+                  <td class="p-3">
+                    {#if sig.ai_analyzed}
+                      {#if sig.ai_status === 'unknown'}
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                          <HelpCircle class="w-3 h-3" />
+                          {sig.ai_label || 'Unknown'}
+                        </span>
+                      {:else if sig.ai_status === 'noise'}
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-700/60 text-slate-400 border border-slate-600/40">
+                          <VolumeX class="w-3 h-3" />
+                          {sig.ai_label || 'Noise'}
+                        </span>
+                      {:else}
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                          <CheckCircle2 class="w-3 h-3" />
+                          {sig.ai_label || 'Known'}
+                        </span>
+                      {/if}
+                    {:else}
+                      <span class="text-[11px] text-slate-500">{i18n.t('scanner.unanalyzed')}</span>
+                    {/if}
+                  </td>
+                  <td class="p-3 text-slate-400 whitespace-nowrap font-mono text-[11px]">
+                    {formatTime(sig.last_seen)}
+                  </td>
+                </tr>
+              {/each}
+            {/if}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Right: Detail Inspector -->
+    {#if activeSignal}
+      <div class="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 overflow-y-auto space-y-4">
+        <div class="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+          <div>
+            <div class="text-lg font-mono font-bold text-cyan-300">
+              {(activeSignal.freq_hz / 1e6).toFixed(4)} MHz
+            </div>
+            <div class="text-xs text-slate-400 mt-0.5">{activeSignal.band_allocation}</div>
+          </div>
+          <button
+            onclick={() => { activeSignal = null; spectrogramSrc = '' }}
+            class="px-2 py-1 text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+
+        <!-- Quick Actions for Deep Investigation -->
+        <div class="flex flex-wrap gap-2">
+          <button
+            onclick={() => onOpenInSDR(activeSignal.freq_hz)}
+            class="px-3 py-1.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Radio class="w-3.5 h-3.5" />
+            {i18n.t('scanner.openInSDR')}
+          </button>
+          <button
+            onclick={() => requestReobserve(activeSignal)}
+            class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw class="w-3.5 h-3.5 {activeSignal.pending_reobserve ? 'animate-spin text-amber-400' : ''}" />
+            {activeSignal.pending_reobserve ? i18n.t('scanner.reobserveQueued') : i18n.t('scanner.reobserve')}
+          </button>
+          <button
+            onclick={() => runBatchAI([activeSignal.id])}
+            disabled={aiProgress.active}
+            class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Bot class="w-3.5 h-3.5" />
+            {i18n.t('scanner.analyzeOne')}
+          </button>
+        </div>
+
+        <!-- Physical Metrics -->
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5">
+            <div class="text-[10px] text-slate-500 uppercase">Max / Avg SNR</div>
+            <div class="text-xs font-mono font-bold text-emerald-400 mt-0.5">
+              +{activeSignal.max_snr?.toFixed(1)} / +{activeSignal.avg_snr?.toFixed(1)} dB
+            </div>
+          </div>
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5">
+            <div class="text-[10px] text-slate-500 uppercase">Bandwidth</div>
+            <div class="text-xs font-mono font-bold text-slate-200 mt-0.5">
+              {(activeSignal.bandwidth_hz / 1000).toFixed(1)} kHz
+            </div>
+          </div>
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5">
+            <div class="text-[10px] text-slate-500 uppercase">Detections</div>
+            <div class="text-xs font-mono font-bold text-cyan-300 mt-0.5">
+              {activeSignal.hit_count}
+            </div>
+          </div>
+        </div>
+
+        <!-- Saved Narrowband Spectrogram (±50 kHz) -->
+        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2">
+          <div class="flex items-center justify-between text-xs font-semibold text-slate-300">
+            <span class="flex items-center gap-1.5">
+              <Activity class="w-3.5 h-3.5 text-amber-400" />
+              {i18n.t('scanner.spectrogramTitle')}
+            </span>
+            {#if activeSignal.spectrogram_captured_at}
+              <span class="text-[10px] font-mono text-slate-500">{formatTime(activeSignal.spectrogram_captured_at)}</span>
+            {/if}
+          </div>
+          {#if isLoadingSpec}
+            <div class="h-36 flex items-center justify-center text-xs text-slate-500">Loading...</div>
+          {:else if spectrogramSrc}
+            <img src={spectrogramSrc} alt="Narrowband Spectrogram" class="w-full rounded-lg border border-slate-800 object-contain max-h-52 bg-black" />
+          {:else}
+            <div class="h-24 flex items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-lg">
+              {i18n.t('scanner.noSpectrogram')}
+            </div>
+          {/if}
+        </div>
+
+        <!-- 24-Hour Activity Distribution -->
+        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2">
+          <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+            <Clock class="w-3.5 h-3.5 text-cyan-400" />
+            {i18n.t('scanner.hourlyPattern')}
+          </div>
+          {#if activeSignal.hourly_hits}
+            {@const maxH = Math.max(1, ...activeSignal.hourly_hits)}
+            <div class="flex items-end gap-0.5 h-14 pt-1">
+              {#each activeSignal.hourly_hits as cnt, hr}
+                <div class="flex-1 flex flex-col items-center gap-0.5 h-full justify-end" title="{hr}:00 -> {cnt} hits">
+                  <div
+                    class="w-full rounded-t bg-cyan-500/70 min-h-[2px]"
+                    style="height: {cnt > 0 ? Math.max(10, (cnt / maxH) * 100) : 4}%; opacity: {cnt > 0 ? 1 : 0.2}"
+                  ></div>
+                </div>
+              {/each}
+            </div>
+            <div class="flex justify-between text-[9px] font-mono text-slate-500">
+              <span>00h</span><span>06h</span><span>12h</span><span>18h</span><span>23h</span>
+            </div>
+          {/if}
+        </div>
+
+        <!-- AI Analysis Report -->
+        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+              <Bot class="w-3.5 h-3.5 text-indigo-400" />
+              {i18n.t('scanner.aiReport')}
+            </span>
+            {#if activeSignal.ai_analyzed}
+              <span class="text-[10px] font-mono text-slate-400">
+                {activeSignal.ai_confidence?.toUpperCase()} · {formatTime(activeSignal.ai_analysis_date)}
+              </span>
+            {/if}
+          </div>
+          {#if activeSignal.ai_analysis}
+            <div class="prose prose-invert prose-xs max-w-none text-xs text-slate-300 leading-relaxed">
+              {@html renderMD(activeSignal.ai_analysis)}
+            </div>
+          {:else}
+            <p class="text-xs text-slate-500">{i18n.t('scanner.noAIYet')}</p>
+          {/if}
+        </div>
+      </div>
+    {/if}
+  </div>
+</div>
