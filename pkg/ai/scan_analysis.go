@@ -42,6 +42,7 @@ func AnalyzeScanSignal(ctx context.Context, cfg datastore.Config, sig *datastore
 	}
 
 	hourlySummary := formatHourlyHits(sig.HourlyHits)
+	weeklySummary := formatWeeklyHits(sig.WeeklyHourlyHits)
 	isEN := strings.ToLower(lang) == "en"
 	allocation := match.AllocationJA
 	if isEN {
@@ -79,7 +80,7 @@ Respond strictly in valid JSON with the following schema (no markdown code fence
 	}
 
 	userPrompt := fmt.Sprintf(
-		"Signal Metadata:\n- Frequency: %.4f MHz (%d Hz)\n- Band Plan Region: %s\n- Regional Band Allocation: %s (category: %s)\n- Estimated -6dB Bandwidth: %d Hz (%.1f kHz)\n- Spectral Flatness: %.3f (closer to 0 = sharp carrier/narrowband, closer to 1 = flat noise)\n- Max SNR: %.1f dB | Avg SNR: %.1f dB\n- Total Detections: %d\n- First Seen: %s\n- Last Seen: %s\n- Hourly Hit Pattern (00-23h): %s\n- Observer Location: %s (Lat %.4f, Lon %.4f)\n- Spectrogram Attached: %v",
+		"Signal Metadata:\n- Frequency: %.4f MHz (%d Hz)\n- Band Plan Region: %s\n- Regional Band Allocation: %s (category: %s)\n- Estimated -6dB Bandwidth: %d Hz (%.1f kHz)\n- Spectral Flatness: %.3f (closer to 0 = sharp carrier/narrowband, closer to 1 = flat noise)\n- Max SNR: %.1f dB | Avg SNR: %.1f dB\n- Total Detections: %d\n- First Seen: %s\n- Last Seen: %s\n- Hourly Hit Pattern (00-23h): %s\n- Day-of-Week Hit Pattern: %s\n- Observer Location: %s (Lat %.4f, Lon %.4f)\n- Spectrogram Attached: %v",
 		float64(sig.FreqHz)/1e6, sig.FreqHz,
 		regionLabel,
 		allocation, match.Category,
@@ -90,6 +91,7 @@ Respond strictly in valid JSON with the following schema (no markdown code fence
 		sig.FirstSeen.Format("2006-01-02 15:04:05"),
 		sig.LastSeen.Format("2006-01-02 15:04:05"),
 		hourlySummary,
+		weeklySummary,
 		cfg.ObserverCity, cfg.ObserverLat, cfg.ObserverLon,
 		len(imgData) > 0,
 	)
@@ -179,6 +181,24 @@ func formatHourlyHits(hits [24]int) string {
 	}
 	if len(parts) == 0 {
 		return "none"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatWeeklyHits(hits [7][24]int) string {
+	dayNames := [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+	var parts []string
+	for d, hours := range hits {
+		dayTotal := 0
+		for _, c := range hours {
+			dayTotal += c
+		}
+		if dayTotal > 0 {
+			parts = append(parts, fmt.Sprintf("%s:%d", dayNames[d], dayTotal))
+		}
+	}
+	if len(parts) == 0 {
+		return "not yet accumulated"
 	}
 	return strings.Join(parts, ", ")
 }

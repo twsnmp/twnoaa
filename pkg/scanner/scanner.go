@@ -335,6 +335,7 @@ func (sc *Scanner) recordPeak(p DetectedPeak, cfg datastore.Config) (*datastore.
 	sig.HitCount++
 	sig.LastSeen = now
 	sig.HourlyHits[now.Hour()]++
+	sig.WeeklyHourlyHits[int(now.Weekday())][now.Hour()]++
 	if p.SNR > sig.MaxSNR {
 		sig.MaxSNR = p.SNR
 	}

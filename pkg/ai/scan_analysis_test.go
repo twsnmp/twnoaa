@@ -39,3 +39,19 @@ func TestParseScanAnalysisResponse(t *testing.T) {
 		t.Fatalf("unexpected parse result: %+v", res)
 	}
 }
+
+func TestFormatWeeklyHits(t *testing.T) {
+	var empty [7][24]int
+	if got := formatWeeklyHits(empty); got != "not yet accumulated" {
+		t.Fatalf("expected 'not yet accumulated', got %q", got)
+	}
+
+	var hits [7][24]int
+	hits[1][9] = 3  // Mon
+	hits[1][10] = 2 // Mon
+	hits[6][22] = 4 // Sat
+	got := formatWeeklyHits(hits)
+	if got != "Mon:5, Sat:4" {
+		t.Fatalf("expected 'Mon:5, Sat:4', got %q", got)
+	}
+}

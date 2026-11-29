@@ -80,6 +80,7 @@ type ScanSignal struct {
 	BandwidthHz           int       `json:"bandwidth_hz"`
 	Flatness              float64   `json:"flatness"`
 	HourlyHits            [24]int   `json:"hourly_hits"`
+	WeeklyHourlyHits      [7][24]int `json:"weekly_hourly_hits"`
 	SpectrogramPath       string    `json:"spectrogram_path,omitempty"`
 	SpectrogramCapturedAt time.Time `json:"spectrogram_captured_at,omitempty"`
 	BandAllocation        string    `json:"band_allocation,omitempty"`

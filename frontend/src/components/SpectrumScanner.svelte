@@ -5,9 +5,11 @@
   import {
     Radar, Play, Square, ShieldAlert, Bot, Trash2, Search,
     Radio, RefreshCw, Sparkles, CheckSquare, Square as SquareIcon,
-    HelpCircle, CheckCircle2, VolumeX, Clock, Activity
+    HelpCircle, CheckCircle2, VolumeX, Clock, Activity, BarChart3
   } from '@lucide/svelte'
   import { i18n } from '../i18n.svelte.js'
+  import ScanOverviewChart from './ScanOverviewChart.svelte'
+  import WeeklyHourlyHeatmap from './WeeklyHourlyHeatmap.svelte'
 
   let { onOpenInSDR = () => {} } = $props()
 
@@ -31,10 +33,24 @@
 
   let searchQuery = $state('')
   let filterMode = $state('all') // all | unanalyzed | unknown | known | noise | has_spec
+  let categoryFilter = $state('all')
   let sortBy = $state('last_seen') // last_seen | max_snr | hit_count | freq_hz
+  let showOverviewChart = $state(true)
 
   let aiProgress = $state({ active: false, total: 0, current: 0, current_freq: 0, error: '' })
   let actionMsg = $state('')
+
+  const categorySummary = $derived.by(() => {
+    const map = new Map()
+    for (const s of signals) {
+      const cat = s.band_category || 'other'
+      const cur = map.get(cat) || { category: cat, total: 0, unknown: 0 }
+      cur.total++
+      if (s.ai_status === 'unknown') cur.unknown++
+      map.set(cat, cur)
+    }
+    return Array.from(map.values()).sort((a, b) => b.total - a.total)
+  })
 
   const filteredSignals = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -44,6 +60,7 @@
       if (filterMode === 'known' && s.ai_status !== 'known') return false
       if (filterMode === 'noise' && s.ai_status !== 'noise') return false
       if (filterMode === 'has_spec' && !s.spectrogram_path) return false
+      if (categoryFilter !== 'all' && (s.band_category || 'other') !== categoryFilter) return false
 
       if (q) {
         const freqMHz = (s.freq_hz / 1e6).toFixed(4)
@@ -222,6 +239,12 @@
     return sig.band_allocation || sig.band_allocation_en || '-'
   }
 
+  function getCategoryLabel(cat) {
+    const key = `scanner.categories.${cat}`
+    const translated = i18n.t(key)
+    return translated === key ? cat : translated
+  }
+
   function renderMD(md) {
     if (!md) return ''
     return DOMPurify.sanitize(marked.parse(md))
@@ -391,15 +414,58 @@
       </select>
     </div>
 
-    {#if signals.length > 0}
+    <div class="flex items-center gap-2">
       <button
-        onclick={clearAll}
-        class="px-2.5 py-1.5 text-[11px] text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+        onclick={() => { showOverviewChart = !showOverviewChart }}
+        class="px-2.5 py-1.5 text-[11px] rounded-lg border flex items-center gap-1.5 transition-colors cursor-pointer {showOverviewChart ? 'bg-cyan-950/50 border-cyan-500/40 text-cyan-300' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'}"
       >
-        {i18n.t('scanner.clearAll')}
+        <BarChart3 class="w-3.5 h-3.5" />
+        {showOverviewChart ? i18n.t('scanner.hideChart') : i18n.t('scanner.showChart')}
       </button>
-    {/if}
+
+      {#if signals.length > 0}
+        <button
+          onclick={clearAll}
+          class="px-2.5 py-1.5 text-[11px] text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+        >
+          {i18n.t('scanner.clearAll')}
+        </button>
+      {/if}
+    </div>
   </div>
+
+  {#if categorySummary.length > 1}
+    <div class="flex items-center gap-1.5 flex-wrap shrink-0 text-[11px]">
+      <span class="text-slate-500 mr-1">{i18n.t('scanner.bandSummary')}:</span>
+      <button
+        onclick={() => { categoryFilter = 'all' }}
+        class="px-2 py-0.5 rounded-full border cursor-pointer transition-colors {categoryFilter === 'all' ? 'bg-cyan-600/25 border-cyan-500/40 text-cyan-300 font-semibold' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'}"
+      >
+        {i18n.t('scanner.presetAll')} ({signals.length})
+      </button>
+      {#each categorySummary as cat}
+        <button
+          onclick={() => { categoryFilter = categoryFilter === cat.category ? 'all' : cat.category }}
+          class="px-2 py-0.5 rounded-full border flex items-center gap-1 cursor-pointer transition-colors {categoryFilter === cat.category ? 'bg-cyan-600/25 border-cyan-500/40 text-cyan-300 font-semibold' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'}"
+        >
+          <span>{getCategoryLabel(cat.category)}</span>
+          <span class="font-mono text-[10px] text-slate-500">{cat.total}</span>
+          {#if cat.unknown > 0}
+            <span class="px-1 rounded-full bg-amber-500/20 text-amber-300 font-mono text-[9px]">{cat.unknown}?</span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if showOverviewChart && (signals.length > 0 || isRunning)}
+    <ScanOverviewChart
+      signals={filteredSignals}
+      activeSignalId={activeSignal?.id || null}
+      {status}
+      onSelectSignal={selectSignal}
+    />
+  {/if}
 
   <!-- Main Split View: Signal List & Detail Inspector -->
   <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 overflow-hidden">
@@ -409,28 +475,28 @@
         <table class="w-full text-left border-collapse">
           <thead class="bg-slate-950/90 sticky top-0 z-10 text-[11px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-800">
             <tr>
-              <th class="p-3 w-9">
-                <button onclick={toggleSelectAll} class="text-slate-400 hover:text-cyan-400 cursor-pointer">
+              <th class="px-2.5 py-1.5 w-8">
+                <button onclick={toggleSelectAll} class="text-slate-400 hover:text-cyan-400 cursor-pointer flex items-center">
                   {#if allVisibleSelected}
-                    <CheckSquare class="w-4 h-4 text-cyan-400" />
+                    <CheckSquare class="w-3.5 h-3.5 text-cyan-400" />
                   {:else}
-                    <SquareIcon class="w-4 h-4" />
+                    <SquareIcon class="w-3.5 h-3.5" />
                   {/if}
                 </button>
               </th>
-              <th class="p-3">{i18n.t('scanner.colFreq')}</th>
-              <th class="p-3">{i18n.t('scanner.colAllocation')}</th>
-              <th class="p-3 text-right">{i18n.t('scanner.colSNR')}</th>
-              <th class="p-3 text-right">{i18n.t('scanner.colBW')}</th>
-              <th class="p-3 text-right">{i18n.t('scanner.colHits')}</th>
-              <th class="p-3">{i18n.t('scanner.colAI')}</th>
-              <th class="p-3">{i18n.t('scanner.colLastSeen')}</th>
+              <th class="px-2.5 py-1.5">{i18n.t('scanner.colFreq')}</th>
+              <th class="px-2.5 py-1.5">{i18n.t('scanner.colAllocation')}</th>
+              <th class="px-2.5 py-1.5 text-right">{i18n.t('scanner.colSNR')}</th>
+              <th class="px-2.5 py-1.5 text-right">{i18n.t('scanner.colBW')}</th>
+              <th class="px-2.5 py-1.5 text-right">{i18n.t('scanner.colHits')}</th>
+              <th class="px-2.5 py-1.5">{i18n.t('scanner.colAI')}</th>
+              <th class="px-2.5 py-1.5">{i18n.t('scanner.colLastSeen')}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-800/70 text-xs">
             {#if filteredSignals.length === 0}
               <tr>
-                <td colspan="8" class="p-10 text-center text-slate-500">
+                <td colspan="8" class="p-8 text-center text-slate-500">
                   {i18n.t('scanner.emptyList')}
                 </td>
               </tr>
@@ -440,46 +506,46 @@
                   onclick={() => selectSignal(sig)}
                   class="hover:bg-slate-800/60 cursor-pointer transition-colors {activeSignal?.id === sig.id ? 'bg-cyan-950/40' : ''}"
                 >
-                  <td class="p-3" onclick={(e) => toggleSelect(sig.id, e)}>
+                  <td class="px-2.5 py-1" onclick={(e) => toggleSelect(sig.id, e)}>
                     {#if selectedIds.has(sig.id)}
-                      <CheckSquare class="w-4 h-4 text-cyan-400" />
+                      <CheckSquare class="w-3.5 h-3.5 text-cyan-400" />
                     {:else}
-                      <SquareIcon class="w-4 h-4 text-slate-600 hover:text-slate-400" />
+                      <SquareIcon class="w-3.5 h-3.5 text-slate-600 hover:text-slate-400" />
                     {/if}
                   </td>
-                  <td class="p-3 font-mono font-bold text-cyan-300 whitespace-nowrap">
+                  <td class="px-2.5 py-1 font-mono font-bold text-cyan-300 whitespace-nowrap">
                     {(sig.freq_hz / 1e6).toFixed(4)} MHz
                     {#if sig.spectrogram_path}
                       <span class="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-amber-400" title="Spectrogram saved"></span>
                     {/if}
                   </td>
-                  <td class="p-3 text-slate-300 max-w-[180px] truncate" title={getAlloc(sig)}>
+                  <td class="px-2.5 py-1 text-slate-300 max-w-[180px] truncate" title={getAlloc(sig)}>
                     {getAlloc(sig)}
                   </td>
-                  <td class="p-3 text-right font-mono font-semibold text-emerald-400">
+                  <td class="px-2.5 py-1 text-right font-mono font-semibold text-emerald-400">
                     +{sig.max_snr?.toFixed(1)} dB
                   </td>
-                  <td class="p-3 text-right font-mono text-slate-400">
+                  <td class="px-2.5 py-1 text-right font-mono text-slate-400">
                     {(sig.bandwidth_hz / 1000).toFixed(1)} kHz
                   </td>
-                  <td class="p-3 text-right font-mono text-slate-300">
+                  <td class="px-2.5 py-1 text-right font-mono text-slate-300">
                     {sig.hit_count}
                   </td>
-                  <td class="p-3">
+                  <td class="px-2.5 py-1">
                     {#if sig.ai_analyzed}
                       {#if sig.ai_status === 'unknown'}
-                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                          <HelpCircle class="w-3 h-3" />
+                        <span class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 leading-4">
+                          <HelpCircle class="w-2.5 h-2.5" />
                           {sig.ai_label || 'Unknown'}
                         </span>
                       {:else if sig.ai_status === 'noise'}
-                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-700/60 text-slate-400 border border-slate-600/40">
-                          <VolumeX class="w-3 h-3" />
+                        <span class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-slate-700/60 text-slate-400 border border-slate-600/40 leading-4">
+                          <VolumeX class="w-2.5 h-2.5" />
                           {sig.ai_label || 'Noise'}
                         </span>
                       {:else}
-                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                          <CheckCircle2 class="w-3 h-3" />
+                        <span class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 leading-4">
+                          <CheckCircle2 class="w-2.5 h-2.5" />
                           {sig.ai_label || 'Known'}
                         </span>
                       {/if}
@@ -487,7 +553,7 @@
                       <span class="text-[11px] text-slate-500">{i18n.t('scanner.unanalyzed')}</span>
                     {/if}
                   </td>
-                  <td class="p-3 text-slate-400 whitespace-nowrap font-mono text-[11px]">
+                  <td class="px-2.5 py-1 text-slate-400 whitespace-nowrap font-mono text-[11px]">
                     {formatTime(sig.last_seen)}
                   </td>
                 </tr>
@@ -586,28 +652,16 @@
           {/if}
         </div>
 
-        <!-- 24-Hour Activity Distribution -->
+        <!-- Day × Hour Activity Heatmap -->
         <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2">
           <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
             <Clock class="w-3.5 h-3.5 text-cyan-400" />
-            {i18n.t('scanner.hourlyPattern')}
+            {i18n.t('scanner.weeklyHeatmap')}
           </div>
-          {#if activeSignal.hourly_hits}
-            {@const maxH = Math.max(1, ...activeSignal.hourly_hits)}
-            <div class="flex items-end gap-0.5 h-14 pt-1">
-              {#each activeSignal.hourly_hits as cnt, hr}
-                <div class="flex-1 flex flex-col items-center gap-0.5 h-full justify-end" title="{hr}:00 -> {cnt} hits">
-                  <div
-                    class="w-full rounded-t bg-cyan-500/70 min-h-[2px]"
-                    style="height: {cnt > 0 ? Math.max(10, (cnt / maxH) * 100) : 4}%; opacity: {cnt > 0 ? 1 : 0.2}"
-                  ></div>
-                </div>
-              {/each}
-            </div>
-            <div class="flex justify-between text-[9px] font-mono text-slate-500">
-              <span>00h</span><span>06h</span><span>12h</span><span>18h</span><span>23h</span>
-            </div>
-          {/if}
+          <WeeklyHourlyHeatmap
+            weeklyHits={activeSignal.weekly_hourly_hits}
+            hourlyHits={activeSignal.hourly_hits}
+          />
         </div>
 
         <!-- AI Analysis Report -->
