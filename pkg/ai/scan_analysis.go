@@ -32,10 +32,7 @@ func AnalyzeScanSignal(ctx context.Context, cfg datastore.Config, sig *datastore
 		return nil, fmt.Errorf("failed to initialize LLM client: %w", err)
 	}
 
-	allocation, category := LookupJapanBand(sig.FreqHz)
-	if sig.BandAllocation != "" {
-		allocation = sig.BandAllocation
-	}
+	match := LookupBand(sig.FreqHz, cfg.ScanRegion, cfg.ObserverLat, cfg.ObserverLon)
 
 	var imgData []byte
 	if sig.SpectrogramPath != "" {
@@ -46,37 +43,46 @@ func AnalyzeScanSignal(ctx context.Context, cfg datastore.Config, sig *datastore
 
 	hourlySummary := formatHourlyHits(sig.HourlyHits)
 	isEN := strings.ToLower(lang) == "en"
+	allocation := match.AllocationJA
+	if isEN {
+		allocation = match.AllocationEN
+	}
+
+	regionLabel := formatRegionLabel(match.Region)
 
 	var systemPrompt string
 	if isEN {
-		systemPrompt = `You are an expert RF spectrum analyst specializing in Japanese frequency allocations (MIC Japan) and RTL-SDR signal characterization.
-You are given ONLY physical RF metadata (frequency, estimated bandwidth, SNR, temporal activity) and optionally a narrowband waterfall spectrogram image (±50 kHz).
+		systemPrompt = `You are an expert RF spectrum analyst specializing in international and regional frequency allocations (FCC, CEPT, MIC Japan, ITU-R) and RTL-SDR signal characterization.
+You are given ONLY physical RF metadata (frequency, regional band allocation, estimated bandwidth, SNR, temporal activity, observer location) and optionally a narrowband waterfall spectrogram image (±50 kHz).
+Evaluate the signal strictly according to the frequency allocation plan of the observer's region (` + regionLabel + `).
 Do NOT speculate about private communication contents. Classify the likely purpose, modulation type, and whether this signal is a known standard service, local/equipment noise, or an unknown/anomalous signal worth further investigation.
 
 Respond strictly in valid JSON with the following schema (no markdown code fence wrapper if possible):
 {
   "status": "known" | "unknown" | "noise",
-  "label": "Short descriptive tag (max 30 chars)",
+  "label": "Short descriptive tag in English (max 30 chars)",
   "confidence": "high" | "medium" | "low",
-  "analysis_md": "Detailed Markdown analysis covering: 1. Band & Allocation Match, 2. Physical & Spectrogram Characteristics, 3. Likely Source / Purpose, 4. Recommended Next Investigation Steps"
+  "analysis_md": "Detailed English Markdown analysis covering: 1. Band & Allocation Match, 2. Physical & Spectrogram Characteristics, 3. Likely Source / Purpose, 4. Recommended Next Investigation Steps"
 }`
 	} else {
-		systemPrompt = `あなたは日本の総務省「周波数割当計画」およびRTL-SDRのスペクトル解析に精通した電波分析の専門家です。
-電波法第59条（秘密の保護）に配慮し、復調音声や通信内容は一切扱わず、物理メタデータ（中心周波数、推定帯域幅、SNR、出現時間帯）および狭帯域ウォーターフォール画像（±50 kHz）のみから電波の目的・変調方式・種別を推定してください。
+		systemPrompt = `あなたは各地域の周波数割当計画（日本・総務省MIC / 米国FCC / 欧州CEPT / ITU-R）およびRTL-SDRのスペクトル解析に精通した電波分析の専門家です。
+電波法（秘密の保護）に配慮し、復調音声や通信内容は一切扱わず、物理メタデータ（中心周波数、地域の割当区分、推定帯域幅、SNR、出現時間帯、観測地）および狭帯域ウォーターフォール画像（±50 kHz）のみから電波の目的・変調方式・種別を推定してください。
+観測地の地域（` + regionLabel + `）の周波数割当計画に基づいて分析してください。
 
 既知の標準的な無線業務か、機器由来のスプリアス/ノイズか、あるいは「未知・要調査」の電波かを判定し、必ず以下のJSON形式のみで回答してください：
 {
   "status": "known" | "unknown" | "noise",
   "label": "短い推定ラベル（例: 航空管制 AM / 920MHz LoRa / 未知の狭帯域キャリア）",
   "confidence": "high" | "medium" | "low",
-  "analysis_md": "Markdown形式の詳細分析（1. 総務省割当計画との照合、2. 帯域幅・時間パターン・スペクトログラム特徴、3. 推定される送信源・用途、4. 未知電波の場合の追加調査ポイント）"
+  "analysis_md": "Markdown形式の詳細分析（1. 地域の周波数割当計画との照合、2. 帯域幅・時間パターン・スペクトログラム特徴、3. 推定される送信源・用途、4. 未知電波の場合の追加調査ポイント）"
 }`
 	}
 
 	userPrompt := fmt.Sprintf(
-		"Signal Metadata:\n- Frequency: %.4f MHz (%d Hz)\n- Japan MIC Band Allocation: %s (category: %s)\n- Estimated -6dB Bandwidth: %d Hz (%.1f kHz)\n- Spectral Flatness: %.3f (closer to 0 = sharp carrier/narrowband, closer to 1 = flat noise)\n- Max SNR: %.1f dB | Avg SNR: %.1f dB\n- Total Detections: %d\n- First Seen: %s\n- Last Seen: %s\n- Hourly Hit Pattern (00-23h): %s\n- Observer Location: %s (Lat %.4f, Lon %.4f)\n- Spectrogram Attached: %v",
+		"Signal Metadata:\n- Frequency: %.4f MHz (%d Hz)\n- Band Plan Region: %s\n- Regional Band Allocation: %s (category: %s)\n- Estimated -6dB Bandwidth: %d Hz (%.1f kHz)\n- Spectral Flatness: %.3f (closer to 0 = sharp carrier/narrowband, closer to 1 = flat noise)\n- Max SNR: %.1f dB | Avg SNR: %.1f dB\n- Total Detections: %d\n- First Seen: %s\n- Last Seen: %s\n- Hourly Hit Pattern (00-23h): %s\n- Observer Location: %s (Lat %.4f, Lon %.4f)\n- Spectrogram Attached: %v",
 		float64(sig.FreqHz)/1e6, sig.FreqHz,
-		allocation, category,
+		regionLabel,
+		allocation, match.Category,
 		sig.BandwidthHz, float64(sig.BandwidthHz)/1000.0,
 		sig.Flatness,
 		sig.MaxSNR, sig.AvgSNR,
@@ -175,4 +181,17 @@ func formatHourlyHits(hits [24]int) string {
 		return "none"
 	}
 	return strings.Join(parts, ", ")
+}
+
+func formatRegionLabel(region string) string {
+	switch region {
+	case "jp":
+		return "Japan (MIC)"
+	case "us":
+		return "North/South America (US FCC / ITU Region 2)"
+	case "eu":
+		return "Europe/Africa (CEPT / ITU Region 1)"
+	default:
+		return "Asia-Pacific (ITU Region 3)"
+	}
 }

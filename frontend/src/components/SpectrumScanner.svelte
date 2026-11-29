@@ -48,8 +48,9 @@
       if (q) {
         const freqMHz = (s.freq_hz / 1e6).toFixed(4)
         const alloc = (s.band_allocation || '').toLowerCase()
+        const allocEn = (s.band_allocation_en || '').toLowerCase()
         const label = (s.ai_label || '').toLowerCase()
-        if (!freqMHz.includes(q) && !alloc.includes(q) && !label.includes(q)) {
+        if (!freqMHz.includes(q) && !alloc.includes(q) && !allocEn.includes(q) && !label.includes(q)) {
           return false
         }
       }
@@ -211,6 +212,14 @@
   async function requestReobserve(sig) {
     if (!sig || !window.go?.main?.App?.RequestSignalReobserve) return
     actionMsg = await window.go.main.App.RequestSignalReobserve(sig.id)
+  }
+
+  function getAlloc(sig) {
+    if (!sig) return '-'
+    if (i18n.currentLocale === 'en') {
+      return sig.band_allocation_en || sig.band_allocation || '-'
+    }
+    return sig.band_allocation || sig.band_allocation_en || '-'
   }
 
   function renderMD(md) {
@@ -444,8 +453,8 @@
                       <span class="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-amber-400" title="Spectrogram saved"></span>
                     {/if}
                   </td>
-                  <td class="p-3 text-slate-300 max-w-[180px] truncate" title={sig.band_allocation}>
-                    {sig.band_allocation || '-'}
+                  <td class="p-3 text-slate-300 max-w-[180px] truncate" title={getAlloc(sig)}>
+                    {getAlloc(sig)}
                   </td>
                   <td class="p-3 text-right font-mono font-semibold text-emerald-400">
                     +{sig.max_snr?.toFixed(1)} dB
@@ -497,7 +506,7 @@
             <div class="text-lg font-mono font-bold text-cyan-300">
               {(activeSignal.freq_hz / 1e6).toFixed(4)} MHz
             </div>
-            <div class="text-xs text-slate-400 mt-0.5">{activeSignal.band_allocation}</div>
+            <div class="text-xs text-slate-400 mt-0.5">{getAlloc(activeSignal)}</div>
           </div>
           <button
             onclick={() => { activeSignal = null; spectrogramSrc = '' }}

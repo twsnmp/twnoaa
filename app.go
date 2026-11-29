@@ -64,7 +64,10 @@ func NewApp(version, commit string) *App {
 
 	tr := tracker.NewTracker()
 	sd := sdr.NewSDR()
-	sc := scanner.NewScanner(sd, st, ai.LookupJapanBand)
+	sc := scanner.NewScanner(sd, st, func(freqHz int, cfg datastore.Config) (string, string, string, string) {
+		m := ai.LookupBand(freqHz, cfg.ScanRegion, cfg.ObserverLat, cfg.ObserverLon)
+		return m.AllocationJA, m.AllocationEN, m.Category, m.Region
+	})
 
 	v := resolveAppVersion(version, commit)
 

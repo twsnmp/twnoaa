@@ -34,7 +34,8 @@
     scan_end_freq: 1766000000,
     scan_snr_threshold: 12,
     scan_preempt_minutes: 4,
-    scan_capture_sec: 10
+    scan_capture_sec: 10,
+    scan_region: 'auto'
   })
 
   let saveMsg = $state('')
@@ -491,6 +492,20 @@
               bind:value={cfg.scan_preempt_minutes}
               class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-cyan-500"
             />
+          </div>
+          <div class="col-span-2">
+            <label for="scan-region-select" class="text-[11px] font-semibold text-slate-400 block mb-1">{i18n.t('settings.scanRegion')}</label>
+            <select
+              id="scan-region-select"
+              bind:value={cfg.scan_region}
+              class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+            >
+              <option value="auto">{i18n.t('settings.scanRegionAuto')}</option>
+              <option value="jp">{i18n.t('settings.scanRegionJP')}</option>
+              <option value="us">{i18n.t('settings.scanRegionUS')}</option>
+              <option value="eu">{i18n.t('settings.scanRegionEU')}</option>
+              <option value="itu_r3">{i18n.t('settings.scanRegionR3')}</option>
+            </select>
           </div>
         </div>
       </div>

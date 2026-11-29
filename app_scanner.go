@@ -212,7 +212,16 @@ func (a *App) GetScanSignals() []*datastore.ScanSignal {
 	if a.store == nil {
 		return []*datastore.ScanSignal{}
 	}
-	return a.store.GetScanSignals()
+	cfg := a.store.GetConfig()
+	signals := a.store.GetScanSignals()
+	for _, sig := range signals {
+		m := ai.LookupBand(sig.FreqHz, cfg.ScanRegion, cfg.ObserverLat, cfg.ObserverLon)
+		sig.BandAllocation = m.AllocationJA
+		sig.BandAllocationEN = m.AllocationEN
+		sig.BandCategory = m.Category
+		sig.BandRegion = m.Region
+	}
+	return signals
 }
 
 func (a *App) GetScannerStatus() scanner.Status {

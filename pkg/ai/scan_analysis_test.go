@@ -14,6 +14,24 @@ func TestLookupJapanBand(t *testing.T) {
 	}
 }
 
+func TestLookupBandRegional(t *testing.T) {
+	// 100.0 MHz: FM broadcast in US/EU, V-Low/Public Mobile in Japan
+	us := LookupBand(100000000, "auto", 37.77, -122.41)
+	if us.Region != "us" || us.Category != "broadcast" || us.AllocationEN == "" {
+		t.Fatalf("expected US broadcast for 100 MHz in San Francisco, got %+v", us)
+	}
+
+	eu := LookupBand(868100000, "auto", 51.50, -0.12)
+	if eu.Region != "eu" || eu.Category != "license_free" {
+		t.Fatalf("expected EU license_free (868 MHz SRD/LoRa) in London, got %+v", eu)
+	}
+
+	jp := LookupBand(85100000, "auto", 36.028, 139.533)
+	if jp.Region != "jp" || jp.Category != "broadcast" {
+		t.Fatalf("expected JP FM broadcast for 85.1 MHz in Saitama, got %+v", jp)
+	}
+}
+
 func TestParseScanAnalysisResponse(t *testing.T) {
 	raw := "```json\n{\"status\":\"unknown\",\"label\":\"謎のパルス波\",\"confidence\":\"medium\",\"analysis_md\":\"### 詳細\\nテスト\"}\n```"
 	res := parseScanAnalysisResponse(raw)

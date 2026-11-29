@@ -36,8 +36,8 @@ type Status struct {
 	BaselineCount  int     `json:"baseline_count"`
 }
 
-// BandLookupFunc resolves a frequency in Hz to a Japanese frequency allocation name and category.
-type BandLookupFunc func(freqHz int) (allocation string, category string)
+// BandLookupFunc resolves a frequency in Hz to localized allocation names, category, and region code.
+type BandLookupFunc func(freqHz int, cfg datastore.Config) (allocJA, allocEN, category, region string)
 
 // Scanner orchestrates wideband idle-time RF spectrum scanning and automatic spectrogram capture.
 type Scanner struct {
@@ -236,7 +236,7 @@ func (sc *Scanner) RunScan(ctx context.Context, cfg datastore.Config, baselineMo
 		}
 
 		for _, p := range peaks {
-			sig, needsCapture := sc.recordPeak(p)
+			sig, needsCapture := sc.recordPeak(p, cfg)
 			signalsFoundThisRun++
 			if needsCapture {
 				sc.emitStatus(Status{
@@ -311,7 +311,7 @@ func (sc *Scanner) processPendingReobservations(ctx context.Context, sub chan []
 	}
 }
 
-func (sc *Scanner) recordPeak(p DetectedPeak) (*datastore.ScanSignal, bool) {
+func (sc *Scanner) recordPeak(p DetectedPeak, cfg datastore.Config) (*datastore.ScanSignal, bool) {
 	now := time.Now()
 	id := fmt.Sprintf("%d", p.FreqHz)
 
@@ -345,9 +345,11 @@ func (sc *Scanner) recordPeak(p DetectedPeak) (*datastore.ScanSignal, bool) {
 	sig.Flatness = p.Flatness
 
 	if sc.bandLookup != nil {
-		alloc, cat := sc.bandLookup(p.FreqHz)
-		sig.BandAllocation = alloc
+		allocJA, allocEN, cat, reg := sc.bandLookup(p.FreqHz, cfg)
+		sig.BandAllocation = allocJA
+		sig.BandAllocationEN = allocEN
 		sig.BandCategory = cat
+		sig.BandRegion = reg
 	}
 
 	if sc.store != nil {

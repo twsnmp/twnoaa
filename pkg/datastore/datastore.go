@@ -65,6 +65,7 @@ type Config struct {
 	ScanSNRThreshold   float64 `json:"scan_snr_threshold"`
 	ScanPreemptMinutes int     `json:"scan_preempt_minutes"`
 	ScanCaptureSec     int     `json:"scan_capture_sec"`
+	ScanRegion         string  `json:"scan_region"` // "auto" | "jp" | "us" | "eu" | "itu_r3"
 }
 
 // ScanSignal represents an aggregated artificial RF signal discovered during idle spectrum scanning.
@@ -82,7 +83,9 @@ type ScanSignal struct {
 	SpectrogramPath       string    `json:"spectrogram_path,omitempty"`
 	SpectrogramCapturedAt time.Time `json:"spectrogram_captured_at,omitempty"`
 	BandAllocation        string    `json:"band_allocation,omitempty"`
+	BandAllocationEN      string    `json:"band_allocation_en,omitempty"`
 	BandCategory          string    `json:"band_category,omitempty"`
+	BandRegion            string    `json:"band_region,omitempty"`
 	AIAnalyzed            bool      `json:"ai_analyzed"`
 	AIStatus              string    `json:"ai_status,omitempty"` // "known" | "unknown" | "noise" | ""
 	AILabel               string    `json:"ai_label,omitempty"`
@@ -331,6 +334,9 @@ func (s *Store) GetConfig() Config {
 	}
 	if cfg.ScanCaptureSec <= 0 {
 		cfg.ScanCaptureSec = 10
+	}
+	if cfg.ScanRegion == "" {
+		cfg.ScanRegion = "auto"
 	}
 
 	return cfg
