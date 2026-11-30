@@ -368,3 +368,42 @@ func (a *App) BatchAnalyzeScanSignals(ids []string, lang string) string {
 
 	return fmt.Sprintf("Started batch AI analysis for %d signals", len(ids))
 }
+
+// SetScanSignalStatus allows manually overriding a signal's classification ("known", "unknown", or "noise").
+func (a *App) SetScanSignalStatus(id string, status string) string {
+	if a.store == nil {
+		return "Datastore not initialized"
+	}
+	switch status {
+	case "known", "unknown", "noise":
+	default:
+		return fmt.Sprintf("Invalid status: %s", status)
+	}
+	sig, ok := a.store.GetScanSignal(id)
+	if !ok {
+		return "Signal not found"
+	}
+	sig.AIAnalyzed = true
+	sig.AIStatus = status
+	if sig.AIConfidence == "" {
+		sig.AIConfidence = "high"
+	}
+	if sig.AILabel == "" {
+		switch status {
+		case "known":
+			sig.AILabel = "Known (Manual)"
+		case "unknown":
+			sig.AILabel = "Unknown (Manual)"
+		case "noise":
+			sig.AILabel = "Noise (Manual)"
+		}
+	}
+	sig.AIAnalysisDate = time.Now()
+	if err := a.store.UpsertScanSignal(sig); err != nil {
+		return fmt.Sprintf("Error updating status: %v", err)
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "scan_signal", sig)
+	}
+	return fmt.Sprintf("Updated %.4f MHz status to %s", float64(sig.FreqHz)/1e6, status)
+}

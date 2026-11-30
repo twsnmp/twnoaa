@@ -30,11 +30,11 @@
   let activePreset = $state('all')
 
   function getStatusColor(sig) {
-    if (!sig.ai_analyzed) return '#06b6d4' // cyan-500
-    if (sig.ai_status === 'unknown') return '#f59e0b' // amber-500
-    if (sig.ai_status === 'known') return '#10b981' // emerald-500
-    if (sig.ai_status === 'noise') return '#64748b' // slate-500
-    return '#06b6d4'
+    if (!sig.ai_analyzed) return '#94a3b8' // slate-400 (unanalyzed)
+    if (sig.ai_status === 'unknown') return '#f43f5e' // rose-500 (unknown)
+    if (sig.ai_status === 'known') return '#10b981' // emerald-500 (known)
+    if (sig.ai_status === 'noise') return '#475569' // slate-600 (noise)
+    return '#94a3b8'
   }
 
   function getStatusLabel(sig) {
@@ -47,7 +47,7 @@
 
   function calcSymbolSize(hits) {
     const h = Math.max(1, hits || 1)
-    return Math.min(34, Math.max(8, 7 + Math.sqrt(h) * 3.8))
+    return Math.min(16, Math.max(5, 4.5 + Math.log2(h) * 2.1))
   }
 
   function applyPreset(p) {
@@ -89,12 +89,28 @@
       status?.state === 'calibrating'
     const currentMHz = status?.current_freq_hz ? status.current_freq_hz / 1e6 : null
 
-    const seriesData = signals.map((sig) => {
+    const statusPriority = (sig) => {
+      if (sig.id === activeSignalId) return 4
+      if (sig.ai_analyzed && sig.ai_status === 'unknown') return 3
+      if (sig.ai_analyzed && sig.ai_status === 'known') return 2
+      if (!sig.ai_analyzed) return 1
+      return 0 // noise
+    }
+
+    const sortedSignals = [...signals].sort((a, b) => statusPriority(a) - statusPriority(b))
+
+    const seriesData = sortedSignals.map((sig) => {
       const freqMHz = sig.freq_hz / 1e6
       const color = getStatusColor(sig)
       const isActive = sig.id === activeSignalId
       const xVal = chartMode === 'freq' ? freqMHz : (sig.flatness ?? 0)
       const yVal = sig.max_snr ?? 0
+
+      let opacity = 0.55
+      if (isActive) opacity = 1.0
+      else if (sig.ai_analyzed && sig.ai_status === 'unknown') opacity = 0.95
+      else if (sig.ai_analyzed && sig.ai_status === 'known') opacity = 0.85
+      else if (sig.ai_analyzed && sig.ai_status === 'noise') opacity = 0.35
 
       return {
         value: [xVal, yVal],
@@ -102,10 +118,10 @@
         symbolSize: calcSymbolSize(sig.hit_count),
         itemStyle: {
           color,
-          opacity: sig.ai_status === 'noise' && !isActive ? 0.55 : 0.88,
+          opacity,
           borderColor: isActive ? '#ffffff' : color,
-          borderWidth: isActive ? 2.5 : 1,
-          shadowBlur: isActive ? 14 : sig.ai_status === 'unknown' ? 8 : 0,
+          borderWidth: isActive ? 2 : 0.8,
+          shadowBlur: isActive ? 12 : sig.ai_status === 'unknown' ? 6 : 0,
           shadowColor: isActive ? '#ffffff' : color
         },
         label: {
@@ -115,7 +131,7 @@
             if (sig.ai_label) return sig.ai_label
             return `${freqMHz.toFixed(3)}`
           },
-          color: isActive ? '#ffffff' : '#fcd34d',
+          color: isActive ? '#ffffff' : '#fda4af',
           fontSize: 10,
           fontWeight: isActive ? 'bold' : 'normal',
           backgroundColor: 'rgba(15, 23, 42, 0.75)',
@@ -390,10 +406,10 @@
 
     <!-- Legend -->
     <div class="flex items-center gap-3 text-[10px] text-slate-400 flex-wrap">
-      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-500"></span>{i18n.t('scanner.legendUnknown')}</span>
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>{i18n.t('scanner.legendUnknown')}</span>
       <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>{i18n.t('scanner.legendKnown')}</span>
-      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-cyan-500"></span>{i18n.t('scanner.legendUnanalyzed')}</span>
-      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-500"></span>{i18n.t('scanner.legendNoise')}</span>
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-400"></span>{i18n.t('scanner.legendUnanalyzed')}</span>
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-600"></span>{i18n.t('scanner.legendNoise')}</span>
       <span class="text-slate-500 hidden sm:inline">· {i18n.t('scanner.sizeByHits')}</span>
     </div>
   </div>

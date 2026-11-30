@@ -1,6 +1,11 @@
 package ai
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"twnoaa/pkg/datastore"
+)
 
 func TestLookupJapanBand(t *testing.T) {
 	alloc, cat := LookupJapanBand(121500000)
@@ -53,5 +58,46 @@ func TestFormatWeeklyHits(t *testing.T) {
 	got := formatWeeklyHits(hits)
 	if got != "Mon:5, Sat:4" {
 		t.Fatalf("expected 'Mon:5, Sat:4', got %q", got)
+	}
+}
+
+func TestParseScanAnalysisLowConfidenceGuardrail(t *testing.T) {
+	raw := `{"status":"known","label":"何かの業務無線","confidence":"low","analysis_md":"詳細不明"}`
+	res := parseScanAnalysisResponse(raw)
+	if res.Status != "unknown" {
+		t.Fatalf("expected low-confidence known to be downgraded to unknown, got %q", res.Status)
+	}
+}
+
+func TestEvaluateSignalExpectations(t *testing.T) {
+	// 1. Known standard channel (ISS APRS)
+	issSig := &datastore.ScanSignal{
+		FreqHz:      145825000,
+		BandwidthHz: 12500,
+		Flatness:    0.05,
+		HitCount:    5,
+		MaxSNR:      20.0,
+	}
+	issMatch := LookupBand(issSig.FreqHz, "jp", 36.0, 139.0)
+	issCheck := EvaluateSignalExpectations(issSig, issMatch, false)
+	if issCheck.KnownChannel == "" {
+		t.Fatalf("expected ISS APRS known channel match")
+	}
+
+	// 2. Narrowband carrier inside Digital TV band -> bandwidth mismatch flag
+	tvNarrowSig := &datastore.ScanSignal{
+		FreqHz:      550000000,
+		BandwidthHz: 12500,
+		Flatness:    0.04,
+		HitCount:    10,
+		MaxSNR:      18.0,
+	}
+	tvMatch := LookupBand(tvNarrowSig.FreqHz, "jp", 36.0, 139.0)
+	tvCheck := EvaluateSignalExpectations(tvNarrowSig, tvMatch, true)
+	if tvCheck.KnownChannel != "" {
+		t.Fatalf("expected no known channel match for 550 MHz, got %q", tvCheck.KnownChannel)
+	}
+	if len(tvCheck.MismatchFlags) == 0 || !strings.Contains(tvCheck.MismatchFlags[0], "Bandwidth mismatch") {
+		t.Fatalf("expected bandwidth mismatch flag, got %+v", tvCheck.MismatchFlags)
 	}
 }

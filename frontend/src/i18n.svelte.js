@@ -83,7 +83,14 @@ const translations = {
         weather: "Weather"
       },
       aiReport: "AI Identification Report",
-      noAIYet: "Select this signal and run AI Analyze to inspect its purpose."
+      noAIYet: "Select this signal and run AI Analyze to inspect its purpose.",
+      manualStatus: "Manual Classification",
+      markKnown: "Known",
+      markUnknown: "Unknown",
+      markNoise: "Noise",
+      statusUnknownShort: "Unknown",
+      statusKnownShort: "Known",
+      statusNoiseShort: "Noise"
     },
     globe: {
       title: "3D Satellite Orbit Watch",
@@ -524,7 +531,14 @@ const translations = {
         weather: "気象"
       },
       aiReport: "AI 電波分析レポート",
-      noAIYet: "「AI解析」を実行すると、物理特徴とスペクトログラムから電波の目的を推定します。"
+      noAIYet: "「AI解析」を実行すると、物理特徴とスペクトログラムから電波の目的を推定します。",
+      manualStatus: "手動ステータス変更",
+      markKnown: "既知",
+      markUnknown: "未知・要調査",
+      markNoise: "ノイズ",
+      statusUnknownShort: "未知",
+      statusKnownShort: "既知",
+      statusNoiseShort: "ノイズ"
     },
     globe: {
       title: "3D 衛星軌道モニタ",

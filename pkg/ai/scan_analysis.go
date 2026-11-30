@@ -50,13 +50,19 @@ func AnalyzeScanSignal(ctx context.Context, cfg datastore.Config, sig *datastore
 	}
 
 	regionLabel := formatRegionLabel(match.Region)
+	expectation := EvaluateSignalExpectations(sig, match, isEN)
 
 	var systemPrompt string
 	if isEN {
 		systemPrompt = `You are an expert RF spectrum analyst specializing in international and regional frequency allocations (FCC, CEPT, MIC Japan, ITU-R) and RTL-SDR signal characterization.
-You are given ONLY physical RF metadata (frequency, regional band allocation, estimated bandwidth, SNR, temporal activity, observer location) and optionally a narrowband waterfall spectrogram image (±50 kHz).
+You are given ONLY physical RF metadata (frequency, regional band allocation, estimated bandwidth, SNR, temporal activity, observer location, anomaly hints) and optionally a narrowband waterfall spectrogram image (±50 kHz).
 Evaluate the signal strictly according to the frequency allocation plan of the observer's region (` + regionLabel + `).
-Do NOT speculate about private communication contents. Classify the likely purpose, modulation type, and whether this signal is a known standard service, local/equipment noise, or an unknown/anomalous signal worth further investigation.
+Do NOT speculate about private communication contents.
+
+CRITICAL CLASSIFICATION RUBRIC (be strict — do NOT default to "known" just because the frequency falls inside a broad allocation):
+- "known": ONLY when you can identify a specific, concrete radio service or transmitter type (e.g., FM radio broadcast, ATC AM voice, AIS, NOAA APT, 920MHz LoRa, digital convenience radio), AND the observed bandwidth, spectral flatness, temporal pattern, and spectrogram match that service's physical profile with "high" or "medium" confidence.
+- "unknown": When the signal falls in a broad allocation (e.g., Land Mobile, Amateur, ISM, Public Safety) OR has Physical/Temporal Anomaly Hints, and you CANNOT conclusively identify its specific source/modulation/purpose; OR when physical properties contradict the band (e.g., narrowband CW in a wideband TV/cellular band); OR when confidence is "low" or uncertain.
+- "noise": Internal RTL-SDR spurious (oscillator/USB clock harmonics), local switching/EMI noise, or flat broadband non-communication interference (high spectral flatness).
 
 Respond strictly in valid JSON with the following schema (no markdown code fence wrapper if possible):
 {
@@ -67,10 +73,15 @@ Respond strictly in valid JSON with the following schema (no markdown code fence
 }`
 	} else {
 		systemPrompt = `あなたは各地域の周波数割当計画（日本・総務省MIC / 米国FCC / 欧州CEPT / ITU-R）およびRTL-SDRのスペクトル解析に精通した電波分析の専門家です。
-電波法（秘密の保護）に配慮し、復調音声や通信内容は一切扱わず、物理メタデータ（中心周波数、地域の割当区分、推定帯域幅、SNR、出現時間帯、観測地）および狭帯域ウォーターフォール画像（±50 kHz）のみから電波の目的・変調方式・種別を推定してください。
+電波法（秘密の保護）に配慮し、復調音声や通信内容は一切扱わず、物理メタデータ（中心周波数、地域の割当区分、推定帯域幅、SNR、出現時間帯、観測地、物理・時間整合性ヒント）および狭帯域ウォーターフォール画像（±50 kHz）のみから電波の目的・変調方式・種別を推定してください。
 観測地の地域（` + regionLabel + `）の周波数割当計画に基づいて分析してください。
 
-既知の標準的な無線業務か、機器由来のスプリアス/ノイズか、あるいは「未知・要調査」の電波かを判定し、必ず以下のJSON形式のみで回答してください：
+【重要：厳格な判定基準（単に割当帯域に収まっているだけで "known" にしないこと）】
+- "known"（既知）: 具体的な無線システムや送信源（例: ワイドFM放送、航空管制AM、AIS、NOAA気象衛星、920MHz LoRa、デジタル簡易無線など）を具体的に特定でき、かつ実測の帯域幅・Flatness・出現時間パターン・スペクトログラムがその仕様と矛盾せず、確信度が "high" または "medium" の場合のみ。
+- "unknown"（未知・要調査）: 割当区分（「陸上移動・業務無線」「アマチュア無線」「ISM」等）には該当しても具体的な送信源・変調・用途を断定できない場合、物理・時間パターンに不整合（例: 広帯域TV/携帯帯の中の狭帯域キャリア、間欠帯域での24時間連続波など）がある場合、または確信度が "low" /「〜の可能性がある」「特定困難」と留保せざるを得ない場合。
+- "noise"（ノイズ・スプリアス）: RTL-SDR内部スプリアス（クロック高調波等）、周辺機器のスイッチングノイズ/EMI、またはFlatnessが高く非通信性と判断できる妨害波。
+
+必ず以下のJSON形式のみで回答してください：
 {
   "status": "known" | "unknown" | "noise",
   "label": "短い推定ラベル（例: 航空管制 AM / 920MHz LoRa / 未知の狭帯域キャリア）",
@@ -80,7 +91,7 @@ Respond strictly in valid JSON with the following schema (no markdown code fence
 	}
 
 	userPrompt := fmt.Sprintf(
-		"Signal Metadata:\n- Frequency: %.4f MHz (%d Hz)\n- Band Plan Region: %s\n- Regional Band Allocation: %s (category: %s)\n- Estimated -6dB Bandwidth: %d Hz (%.1f kHz)\n- Spectral Flatness: %.3f (closer to 0 = sharp carrier/narrowband, closer to 1 = flat noise)\n- Max SNR: %.1f dB | Avg SNR: %.1f dB\n- Total Detections: %d\n- First Seen: %s\n- Last Seen: %s\n- Hourly Hit Pattern (00-23h): %s\n- Day-of-Week Hit Pattern: %s\n- Observer Location: %s (Lat %.4f, Lon %.4f)\n- Spectrogram Attached: %v",
+		"Signal Metadata:\n- Frequency: %.4f MHz (%d Hz)\n- Band Plan Region: %s\n- Regional Band Allocation: %s (category: %s)\n- Estimated -6dB Bandwidth: %d Hz (%.1f kHz)\n- Spectral Flatness: %.3f (closer to 0 = sharp carrier/narrowband, closer to 1 = flat noise)\n- Max SNR: %.1f dB | Avg SNR: %.1f dB\n- Total Detections: %d\n- First Seen: %s\n- Last Seen: %s\n- Hourly Hit Pattern (00-23h): %s\n- Day-of-Week Hit Pattern: %s\n- Observer Location: %s (Lat %.4f, Lon %.4f)\n- Spectrogram Attached: %v\n%s",
 		float64(sig.FreqHz)/1e6, sig.FreqHz,
 		regionLabel,
 		allocation, match.Category,
@@ -94,6 +105,7 @@ Respond strictly in valid JSON with the following schema (no markdown code fence
 		weeklySummary,
 		cfg.ObserverCity, cfg.ObserverLat, cfg.ObserverLon,
 		len(imgData) > 0,
+		expectation.PromptSummary,
 	)
 
 	parts := []llms.ContentPart{
@@ -157,6 +169,10 @@ func parseScanAnalysisResponse(raw string) *ScanAnalysisResult {
 			res.Confidence = strings.ToLower(res.Confidence)
 		default:
 			res.Confidence = "medium"
+		}
+		// Guardrail: low-confidence classifications must not be marked as "known"
+		if res.Status == "known" && res.Confidence == "low" {
+			res.Status = "unknown"
 		}
 		if res.AnalysisMD == "" {
 			res.AnalysisMD = raw

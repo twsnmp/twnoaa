@@ -231,6 +231,11 @@
     actionMsg = await window.go.main.App.RequestSignalReobserve(sig.id)
   }
 
+  async function setManualStatus(sig, newStatus) {
+    if (!sig || !window.go?.main?.App?.SetScanSignalStatus) return
+    actionMsg = await window.go.main.App.SetScanSignalStatus(sig.id, newStatus)
+  }
+
   function getAlloc(sig) {
     if (!sig) return '-'
     if (i18n.currentLocale === 'en') {
@@ -451,7 +456,7 @@
           <span>{getCategoryLabel(cat.category)}</span>
           <span class="font-mono text-[10px] text-slate-500">{cat.total}</span>
           {#if cat.unknown > 0}
-            <span class="px-1 rounded-full bg-amber-500/20 text-amber-300 font-mono text-[9px]">{cat.unknown}?</span>
+            <span class="px-1 rounded-full bg-rose-500/20 text-rose-300 font-mono text-[9px]">{cat.unknown}?</span>
           {/if}
         </button>
       {/each}
@@ -531,26 +536,37 @@
                   <td class="px-2.5 py-1 text-right font-mono text-slate-300">
                     {sig.hit_count}
                   </td>
-                  <td class="px-2.5 py-1">
+                  <td class="px-2.5 py-1 whitespace-nowrap">
                     {#if sig.ai_analyzed}
                       {#if sig.ai_status === 'unknown'}
-                        <span class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 leading-4">
-                          <HelpCircle class="w-2.5 h-2.5" />
-                          {sig.ai_label || 'Unknown'}
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 leading-4 whitespace-nowrap"
+                          title={sig.ai_label || i18n.t('scanner.statusUnknownShort')}
+                        >
+                          <HelpCircle class="w-2.5 h-2.5 shrink-0" />
+                          {i18n.t('scanner.statusUnknownShort')}
                         </span>
                       {:else if sig.ai_status === 'noise'}
-                        <span class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-slate-700/60 text-slate-400 border border-slate-600/40 leading-4">
-                          <VolumeX class="w-2.5 h-2.5" />
-                          {sig.ai_label || 'Noise'}
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-slate-800/80 text-slate-400 border border-slate-700/60 leading-4 whitespace-nowrap"
+                          title={sig.ai_label || i18n.t('scanner.statusNoiseShort')}
+                        >
+                          <VolumeX class="w-2.5 h-2.5 shrink-0" />
+                          {i18n.t('scanner.statusNoiseShort')}
                         </span>
                       {:else}
-                        <span class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 leading-4">
-                          <CheckCircle2 class="w-2.5 h-2.5" />
-                          {sig.ai_label || 'Known'}
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 leading-4 whitespace-nowrap"
+                          title={sig.ai_label || i18n.t('scanner.statusKnownShort')}
+                        >
+                          <CheckCircle2 class="w-2.5 h-2.5 shrink-0" />
+                          {i18n.t('scanner.statusKnownShort')}
                         </span>
                       {/if}
                     {:else}
-                      <span class="text-[11px] text-slate-500">{i18n.t('scanner.unanalyzed')}</span>
+                      <span class="inline-flex items-center px-1.5 py-0 rounded-full text-[10px] bg-slate-800/40 text-slate-400 border border-slate-700/40 leading-4 whitespace-nowrap">
+                        {i18n.t('scanner.unanalyzed')}
+                      </span>
                     {/if}
                   </td>
                   <td class="px-2.5 py-1 text-slate-400 whitespace-nowrap font-mono text-[11px]">
@@ -606,6 +622,34 @@
             <Bot class="w-3.5 h-3.5" />
             {i18n.t('scanner.analyzeOne')}
           </button>
+        </div>
+
+        <!-- Manual Status Override -->
+        <div class="flex items-center justify-between gap-2 bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2">
+          <span class="text-[11px] text-slate-400 font-medium">{i18n.t('scanner.manualStatus')}</span>
+          <div class="flex items-center gap-1.5">
+            <button
+              onclick={() => setManualStatus(activeSignal, 'known')}
+              class="px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors {activeSignal.ai_analyzed && activeSignal.ai_status === 'known' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'}"
+            >
+              <CheckCircle2 class="w-3 h-3" />
+              {i18n.t('scanner.markKnown')}
+            </button>
+            <button
+              onclick={() => setManualStatus(activeSignal, 'unknown')}
+              class="px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors {activeSignal.ai_analyzed && activeSignal.ai_status === 'unknown' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'}"
+            >
+              <HelpCircle class="w-3 h-3" />
+              {i18n.t('scanner.markUnknown')}
+            </button>
+            <button
+              onclick={() => setManualStatus(activeSignal, 'noise')}
+              class="px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors {activeSignal.ai_analyzed && activeSignal.ai_status === 'noise' ? 'bg-slate-700/70 text-slate-200 border-slate-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'}"
+            >
+              <VolumeX class="w-3 h-3" />
+              {i18n.t('scanner.markNoise')}
+            </button>
+          </div>
         </div>
 
         <!-- Physical Metrics -->
