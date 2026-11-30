@@ -1,0 +1,362 @@
+[
+  {
+    "id": "jp_fm_broadcast_wide_1",
+    "description": "Tokyo FM (80.0 MHz) - Wideband FM broadcast with normal bandwidth",
+    "expected_status": "known",
+    "signal": {
+      "id": "80000000",
+      "freq_hz": 80000000,
+      "hit_count": 25,
+      "max_snr": 38.5,
+      "avg_snr": 34.2,
+      "bandwidth_hz": 160000,
+      "flatness": 0.18,
+      "hourly_hits": [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+    }
+  },
+  {
+    "id": "jp_fm_broadcast_narrow_avg",
+    "description": "FM broadcast (81.3 MHz J-WAVE) during talk/quiet passage where -6dB avg BW appears narrow (~20kHz)",
+    "expected_status": "known",
+    "signal": {
+      "id": "81300000",
+      "freq_hz": 81300000,
+      "hit_count": 18,
+      "max_snr": 35.0,
+      "avg_snr": 31.0,
+      "bandwidth_hz": 20000,
+      "flatness": 0.09,
+      "hourly_hits": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0]
+    }
+  },
+  {
+    "id": "jp_atc_atis_24h",
+    "description": "Haneda/Tokyo ATIS (128.8 MHz) - 24h continuous aviation broadcast",
+    "expected_status": "known",
+    "signal": {
+      "id": "128800000",
+      "freq_hz": 128800000,
+      "hit_count": 48,
+      "max_snr": 24.5,
+      "avg_snr": 21.0,
+      "bandwidth_hz": 12500,
+      "flatness": 0.04,
+      "hourly_hits": [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+    }
+  },
+  {
+    "id": "jp_atc_voice_intermittent",
+    "description": "Tokyo Control / Approach AM voice (124.5 MHz) - daytime intermittent",
+    "expected_status": "known",
+    "signal": {
+      "id": "124500000",
+      "freq_hz": 124500000,
+      "hit_count": 7,
+      "max_snr": 19.5,
+      "avg_snr": 16.0,
+      "bandwidth_hz": 10000,
+      "flatness": 0.05,
+      "hourly_hits": [0,0,0,0,0,0,0,1,1,1,1,0,1,0,1,0,1,0,0,0,0,0,0,0]
+    }
+  },
+  {
+    "id": "jp_acars_131450",
+    "description": "Japan ACARS primary (131.45 MHz) - short burst data",
+    "expected_status": "known",
+    "signal": {
+      "id": "131450000",
+      "freq_hz": 131450000,
+      "hit_count": 12,
+      "max_snr": 22.0,
+      "avg_snr": 18.5,
+      "bandwidth_hz": 12500,
+      "flatness": 0.06,
+      "hourly_hits": [0,0,0,0,0,0,1,1,2,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0]
+    }
+  },
+  {
+    "id": "jp_noaa19_apt",
+    "description": "NOAA-19 APT (137.10 MHz) - standard reference channel",
+    "expected_status": "known",
+    "signal": {
+      "id": "137100000",
+      "freq_hz": 137100000,
+      "hit_count": 3,
+      "max_snr": 26.0,
+      "avg_snr": 21.0,
+      "bandwidth_hz": 38000,
+      "flatness": 0.12,
+      "hourly_hits": [0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,2,0,0,0,0]
+    }
+  },
+  {
+    "id": "jp_aprs_144660",
+    "description": "Japan APRS 1200bps (144.66 MHz) - standard reference channel",
+    "expected_status": "known",
+    "signal": {
+      "id": "144660000",
+      "freq_hz": 144660000,
+      "hit_count": 14,
+      "max_snr": 23.0,
+      "avg_snr": 19.0,
+      "bandwidth_hz": 12500,
+      "flatness": 0.05,
+      "hourly_hits": [0,0,0,0,0,0,0,1,2,2,1,1,1,1,1,1,1,1,1,0,0,0,0,0]
+    }
+  },
+  {
+    "id": "jp_ais_ch1",
+    "description": "AIS Maritime Ch.1 (161.975 MHz) - standard reference channel",
+    "expected_status": "known",
+    "signal": {
+      "id": "161975000",
+      "freq_hz": 161975000,
+      "hit_count": 20,
+      "max_snr": 20.5,
+      "avg_snr": 17.2,
+      "bandwidth_hz": 12500,
+      "flatness": 0.06,
+      "hourly_hits": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0]
+    }
+  },
+  {
+    "id": "jp_dcr_351mhz",
+    "description": "351 MHz Digital Convenience Radio (351.200 MHz)",
+    "expected_status": "known",
+    "signal": {
+      "id": "351200000",
+      "freq_hz": 351200000,
+      "hit_count": 9,
+      "max_snr": 21.0,
+      "avg_snr": 17.8,
+      "bandwidth_hz": 6250,
+      "flatness": 0.05,
+      "hourly_hits": [0,0,0,0,0,0,0,0,1,2,2,1,1,1,1,0,0,0,0,0,0,0,0,0]
+    }
+  },
+  {
+    "id": "jp_lpr_429mhz",
+    "description": "429 MHz Specified Low Power Telemetry / Remote Control (429.25 MHz)",
+    "expected_status": "known",
+    "signal": {
+      "id": "429250000",
+      "freq_hz": 429250000,
+      "hit_count": 15,
+      "max_snr": 18.0,
+      "avg_snr": 15.5,
+      "bandwidth_hz": 12500,
+      "flatness": 0.04,
+      "hourly_hits": [1,0,1,0,1,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0]
+    }
+  },
+  {
+    "id": "jp_amateur_repeater_439",
+    "description": "439 MHz Amateur Radio FM Repeater (439.20 MHz)",
+    "expected_status": "known",
+    "signal": {
+      "id": "439200000",
+      "freq_hz": 439200000,
+      "hit_count": 22,
+      "max_snr": 29.0,
+      "avg_snr": 25.0,
+      "bandwidth_hz": 12500,
+      "flatness": 0.05,
+      "hourly_hits": [0,0,0,0,0,0,1,2,2,2,1,1,1,1,1,1,2,2,2,2,1,0,0,0]
+    }
+  },
+  {
+    "id": "jp_isdbt_pilot_557mhz",
+    "description": "ISDB-T Digital TV (557.143 MHz / 27ch) - pilot/TMCC narrowband peak due to median floor",
+    "expected_status": "known",
+    "signal": {
+      "id": "557137500",
+      "freq_hz": 557137500,
+      "hit_count": 30,
+      "max_snr": 22.0,
+      "avg_snr": 19.5,
+      "bandwidth_hz": 12500,
+      "flatness": 0.04,
+      "hourly_hits": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2]
+    }
+  },
+  {
+    "id": "jp_lte_base_865mhz",
+    "description": "Cellular 800MHz LTE Downlink (865.0 MHz) - narrowband CRS/PSS peak inside wideband OFDM",
+    "expected_status": "known",
+    "signal": {
+      "id": "865000000",
+      "freq_hz": 865000000,
+      "hit_count": 36,
+      "max_snr": 27.0,
+      "avg_snr": 24.5,
+      "bandwidth_hz": 18000,
+      "flatness": 0.06,
+      "hourly_hits": [1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1]
+    }
+  },
+  {
+    "id": "jp_920mhz_smartmeter",
+    "description": "920 MHz Specified Low Power Smart Meter / LoRa (922.4 MHz) - 24h periodic telemetry",
+    "expected_status": "known",
+    "signal": {
+      "id": "922400000",
+      "freq_hz": 922400000,
+      "hit_count": 28,
+      "max_snr": 24.0,
+      "avg_snr": 20.5,
+      "bandwidth_hz": 100000,
+      "flatness": 0.14,
+      "hourly_hits": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+    }
+  },
+  {
+    "id": "jp_adsb_1090",
+    "description": "ADS-B 1090 MHz Aircraft Transponder",
+    "expected_status": "known",
+    "signal": {
+      "id": "1090000000",
+      "freq_hz": 1090000000,
+      "hit_count": 40,
+      "max_snr": 28.0,
+      "avg_snr": 23.0,
+      "bandwidth_hz": 250000,
+      "flatness": 0.25,
+      "hourly_hits": [1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1]
+    }
+  },
+  {
+    "id": "jp_new_strong_fm_first_hit",
+    "description": "Newly scanned strong FM broadcast (82.5 MHz NHK Tokyo) on first detection",
+    "expected_status": "known",
+    "signal": {
+      "id": "82500000",
+      "freq_hz": 82500000,
+      "hit_count": 1,
+      "max_snr": 32.0,
+      "avg_snr": 32.0,
+      "bandwidth_hz": 140000,
+      "flatness": 0.16,
+      "hourly_hits": [0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    }
+  },
+  {
+    "id": "noise_rtlsdr_xtal_28_8_x2",
+    "description": "RTL-SDR 28.8 MHz crystal 2nd harmonic (57.6 MHz) - 24h sharp CW spur",
+    "expected_status": "noise",
+    "signal": {
+      "id": "57600000",
+      "freq_hz": 57600000,
+      "hit_count": 45,
+      "max_snr": 29.0,
+      "avg_snr": 28.5,
+      "bandwidth_hz": 2031,
+      "flatness": 0.015,
+      "hourly_hits": [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+    }
+  },
+  {
+    "id": "noise_rtlsdr_xtal_28_8_x10",
+    "description": "RTL-SDR 28.8 MHz crystal 10th harmonic (288.0 MHz) - 24h sharp CW spur",
+    "expected_status": "noise",
+    "signal": {
+      "id": "288000000",
+      "freq_hz": 288000000,
+      "hit_count": 42,
+      "max_snr": 21.0,
+      "avg_snr": 20.4,
+      "bandwidth_hz": 2031,
+      "flatness": 0.02,
+      "hourly_hits": [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+    }
+  },
+  {
+    "id": "noise_usb_clock_240mhz",
+    "description": "USB/PC 48 MHz clock 5th harmonic (240.0 MHz) - 24h continuous CW spur",
+    "expected_status": "noise",
+    "signal": {
+      "id": "240000000",
+      "freq_hz": 240000000,
+      "hit_count": 38,
+      "max_snr": 24.0,
+      "avg_snr": 23.2,
+      "bandwidth_hz": 2031,
+      "flatness": 0.018,
+      "hourly_hits": [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+    }
+  },
+  {
+    "id": "noise_broadband_emi",
+    "description": "Broadband switching power supply EMI noise (high flatness, wide BW)",
+    "expected_status": "noise",
+    "signal": {
+      "id": "38500000",
+      "freq_hz": 38500000,
+      "hit_count": 20,
+      "max_snr": 15.5,
+      "avg_snr": 14.0,
+      "bandwidth_hz": 320000,
+      "flatness": 0.72,
+      "hourly_hits": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0]
+    }
+  },
+  {
+    "id": "unknown_epirb_guard_cw",
+    "description": "Unexplained 24h narrowband carrier inside 406.05 MHz EPIRB distress guard band",
+    "expected_status": "unknown",
+    "signal": {
+      "id": "406050000",
+      "freq_hz": 406050000,
+      "hit_count": 24,
+      "max_snr": 22.0,
+      "avg_snr": 21.0,
+      "bandwidth_hz": 6250,
+      "flatness": 0.03,
+      "hourly_hits": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+    }
+  },
+  {
+    "id": "unknown_radio_astronomy_cw",
+    "description": "Unexplained intermittent narrowband carrier in 1415 MHz Radio Astronomy protected band",
+    "expected_status": "unknown",
+    "signal": {
+      "id": "1415000000",
+      "freq_hz": 1415000000,
+      "hit_count": 8,
+      "max_snr": 19.0,
+      "avg_snr": 17.5,
+      "bandwidth_hz": 12500,
+      "flatness": 0.05,
+      "hourly_hits": [0,0,0,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,2,0,0,0]
+    }
+  },
+  {
+    "id": "unknown_off_grid_fm_band_carrier",
+    "description": "Sharp unmodulated narrowband carrier at 83.2375 MHz (off 100kHz FM broadcast grid, 24h)",
+    "expected_status": "unknown",
+    "signal": {
+      "id": "83237500",
+      "freq_hz": 83237500,
+      "hit_count": 30,
+      "max_snr": 20.0,
+      "avg_snr": 19.0,
+      "bandwidth_hz": 4000,
+      "flatness": 0.02,
+      "hourly_hits": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2]
+    }
+  },
+  {
+    "id": "unknown_amateur_24h_unexplained_beacon",
+    "description": "Non-standard 24h continuous carrier at 144.2125 MHz (not APRS/ISS, inside 2m SSB segment)",
+    "expected_status": "unknown",
+    "signal": {
+      "id": "144212500",
+      "freq_hz": 144212500,
+      "hit_count": 35,
+      "max_snr": 21.5,
+      "avg_snr": 20.0,
+      "bandwidth_hz": 6250,
+      "flatness": 0.03,
+      "hourly_hits": [2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2]
+    }
+  }
+]

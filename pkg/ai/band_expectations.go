@@ -34,11 +34,50 @@ var standardKnownChannels = []knownChannel{
 	{FreqHz: 1575420000, ToleranceHz: 500000, NameEN: "GNSS GPS L1 / QZSS (1575.42 MHz)", NameJA: "測位衛星 GPS L1 / みちびき (1575.42 MHz)"},
 }
 
-// SignalExpectationCheck holds precise known-channel matches and physical/temporal anomaly hints.
+// SignalExpectationCheck holds precise known-channel matches, spurious hints, and physical/temporal anomaly hints.
 type SignalExpectationCheck struct {
 	KnownChannel  string
+	SpuriousHint  string
+	ContextNotes  []string
 	MismatchFlags []string
 	PromptSummary string
+}
+
+// MatchClockSpurious checks if freqHz is close to a harmonic of common RTL-SDR (28.8 MHz) or USB/PC (48 MHz) clocks.
+func MatchClockSpurious(freqHz int, bwHz int, flatness float64, isEN bool) string {
+	// Clock harmonics typically appear as very sharp, narrowband CW spikes
+	if bwHz > 15000 || (flatness > 0 && flatness >= 0.08) {
+		return ""
+	}
+	const tolHz = 15000
+	clocks := []struct {
+		baseHz int
+		nameJA string
+		nameEN string
+	}{
+		{28800000, "RTL-SDR 水晶発振子 (28.8 MHz)", "RTL-SDR Crystal Oscillator (28.8 MHz)"},
+		{48000000, "USB/PC クロック (48.0 MHz)", "USB/PC Clock (48.0 MHz)"},
+	}
+	for _, clk := range clocks {
+		n := (freqHz + clk.baseHz/2) / clk.baseHz
+		if n < 1 {
+			continue
+		}
+		harmonic := n * clk.baseHz
+		diff := freqHz - harmonic
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= tolHz {
+			if isEN {
+				return fmt.Sprintf("Matches %dth harmonic of %s (%.3f MHz) with sharp narrowband profile — strong candidate for internal spurious/noise",
+					n, clk.nameEN, float64(harmonic)/1e6)
+			}
+			return fmt.Sprintf("%s の第%d高調波 (%.3f MHz) と一致する鋭い狭帯域信号 — 内部スプリアス/ノイズの強い候補",
+				clk.nameJA, n, float64(harmonic)/1e6)
+		}
+	}
+	return ""
 }
 
 // MatchKnownChannel checks if freqHz matches a well-known standard channel for the given region.
@@ -68,34 +107,60 @@ func EvaluateSignalExpectations(sig *datastore.ScanSignal, match BandMatch, isEN
 	}
 
 	knownCh := MatchKnownChannel(sig.FreqHz, match.Region, isEN)
+	spuriousHint := MatchClockSpurious(sig.FreqHz, sig.BandwidthHz, sig.Flatness, isEN)
+	var notes []string
 	var flags []string
 
-	// 1. Bandwidth vs Band Allocation consistency checks
+	// 1. Bandwidth & Channel Grid vs Band Allocation consistency checks
 	if match.Category == "broadcast" {
 		if sig.FreqHz >= 470000000 && sig.BandwidthHz > 0 && sig.BandwidthHz < 50000 {
+			// In 2.08 MSPS sweep using median noise floor, wideband 6 MHz ISDB-T/DVB-T OFDM elevates the median
+			// and only narrowband pilot/TMCC carriers appear above threshold.
 			if isEN {
-				flags = append(flags, "Bandwidth mismatch: narrowband carrier (<50 kHz) inside wideband Digital TV band (expected ~6 MHz OFDM)")
+				notes = append(notes, "Wideband Digital TV band (~6 MHz OFDM): 2.08 MSPS median-floor scanning often detects only narrowband pilot/TMCC carriers inside an active TV channel")
 			} else {
-				flags = append(flags, "帯域幅不整合: 地デジ放送帯(通常6MHz幅のOFDM)に対し、極めて狭い帯域幅(<50kHz)の信号であり正規の放送波と一致しません")
+				notes = append(notes, "広帯域地デジ帯(約6MHz幅OFDM): 2.08MSPSスキャンの中央値フロア推定では、放送波全体がフロアを押し上げ、TMCC/パイロット等の狭帯域成分のみがピーク検出されることがあります")
 			}
-		} else if sig.FreqHz >= 76000000 && sig.FreqHz <= 108000000 && sig.BandwidthHz > 0 && sig.BandwidthHz < 30000 {
-			if isEN {
-				flags = append(flags, "Bandwidth mismatch: very narrow signal (<30 kHz) inside FM broadcast band (expected ~150-200 kHz)")
-			} else {
-				flags = append(flags, "帯域幅不整合: FM放送帯(通常150〜200kHz幅)に対し、帯域幅が極端に狭く正規のFM放送局と一致しません")
+		} else if sig.FreqHz >= 76000000 && sig.FreqHz <= 108000000 {
+			// Check if frequency aligns with 100 kHz FM broadcast channel grid
+			on100kGrid := (sig.FreqHz % 100000) == 0
+			if sig.BandwidthHz > 0 && sig.BandwidthHz < 10000 && !on100kGrid {
+				if isEN {
+					flags = append(flags, "Off-grid ultra-narrow carrier (<10 kHz, off 100 kHz FM channel step) inside FM broadcast band")
+				} else {
+					flags = append(flags, "帯域・グリッド不整合: FM放送帯の100kHzチャンネル間隔から外れた超狭帯域キャリア(<10kHz)であり正規のFM放送局と一致しません")
+				}
+			} else if sig.BandwidthHz > 0 && sig.BandwidthHz < 30000 && on100kGrid {
+				if isEN {
+					notes = append(notes, "Aligned with 100 kHz FM broadcast grid; time-averaged -6dB bandwidth can appear <30 kHz during speech/quiet passages")
+				} else {
+					notes = append(notes, "FM放送の100kHzチャンネル間隔に一致（トーク・無音区間では時間平均-6dB帯域幅が30kHz未満に見えることがあります）")
+				}
 			}
 		}
 	}
 
 	if match.Category == "mobile_cellular" && sig.BandwidthHz > 0 && sig.BandwidthHz < 100000 {
 		if isEN {
-			flags = append(flags, "Bandwidth mismatch: narrowband carrier (<100 kHz) inside wideband cellular LTE/5G band")
+			notes = append(notes, "Wideband LTE/5G cellular band: 2.08 MSPS median-floor scanning often detects only narrowband synchronization/reference carriers (PSS/CRS) of an active base station")
 		} else {
-			flags = append(flags, "帯域幅不整合: 携帯電話(LTE/5G)の広帯域割当に対し、狭帯域(<100kHz)の単一信号であり基地局波と一致しません")
+			notes = append(notes, "広帯域LTE/5G携帯帯: 2.08MSPSスキャンの中央値フロア推定では、基地局波の同期信号/参照信号(PSS/CRS)等の狭帯域成分のみがピーク検出されることがあります")
 		}
 	}
 
-	// 2. Temporal persistence vs Intermittent service band checks
+	// 2. Protected / guard bands where unexpected narrowband carriers warrant investigation
+	if knownCh == "" && spuriousHint == "" {
+		if (sig.FreqHz >= 406000000 && sig.FreqHz <= 406100000) ||
+			(sig.FreqHz >= 1400000000 && sig.FreqHz <= 1427000000) {
+			if isEN {
+				flags = append(flags, "Signal detected inside a protected / guard band (EPIRB or Radio Astronomy) — requires investigation")
+			} else {
+				flags = append(flags, "保護・ガード帯域（EPIRB遭難警報または電波天文帯）内での検出であり、要調査信号です")
+			}
+		}
+	}
+
+	// 3. Temporal persistence info (informational, not automatic anomaly)
 	activeHours := 0
 	for _, c := range sig.HourlyHits {
 		if c > 0 {
@@ -103,33 +168,10 @@ func EvaluateSignalExpectations(sig *datastore.ScanSignal, match BandMatch, isEN
 		}
 	}
 	if activeHours >= 20 && sig.HitCount >= 20 {
-		switch match.Category {
-		case "aviation", "amateur", "license_free", "maritime", "public_safety":
-			if knownCh == "" {
-				if isEN {
-					flags = append(flags, fmt.Sprintf("Temporal anomaly: nearly 24h continuous presence (%d/24h active) in an intermittent-use band", activeHours))
-				} else {
-					flags = append(flags, fmt.Sprintf("時間パターン異常: 間欠利用が主体の帯域にもかかわらず24時間ほぼ連続出現(%d/24時間)しており、未知の常時送信源や機器漏洩の可能性があります", activeHours))
-				}
-			}
-		}
-	}
-
-	// 3. Sharp unattributed carrier
-	if knownCh == "" && sig.Flatness > 0 && sig.Flatness < 0.08 && sig.BandwidthHz > 0 && sig.BandwidthHz <= 15000 {
 		if isEN {
-			flags = append(flags, "Sharp narrowband carrier not matching any standard reference frequency")
+			notes = append(notes, fmt.Sprintf("Nearly 24h continuous presence (%d/24h active) — consistent with broadcast, ATIS/beacon, repeater control, LPWA gateway, or continuous local spur", activeHours))
 		} else {
-			flags = append(flags, "標準既知周波数に非該当の鋭い狭帯域キャリア(単一周波数だけでは送信元の特定が困難)")
-		}
-	}
-
-	// 4. Newly appeared / transient strong signal
-	if knownCh == "" && sig.HitCount <= 2 && sig.MaxSNR >= 18.0 {
-		if isEN {
-			flags = append(flags, fmt.Sprintf("Transient/new strong signal (only %d detections, Max SNR %.1f dB)", sig.HitCount, sig.MaxSNR))
-		} else {
-			flags = append(flags, fmt.Sprintf("新出/突発の高SNR信号(検出%d回, 最大SNR %.1f dB)のため継続監視が推奨されます", sig.HitCount, sig.MaxSNR))
+			notes = append(notes, fmt.Sprintf("ほぼ24時間連続出現 (%d/24時間) — 放送局、ATIS/ビーコン、レピータ制御、LPWA集約局、または常時機器スプリアスに該当するパターンです", activeHours))
 		}
 	}
 
@@ -137,7 +179,16 @@ func EvaluateSignalExpectations(sig *datastore.ScanSignal, match BandMatch, isEN
 	if knownCh != "" {
 		b.WriteString(fmt.Sprintf("- Standard Reference Channel Match: %s\n", knownCh))
 	} else {
-		b.WriteString("- Standard Reference Channel Match: None (not a standard fixed reference frequency like NOAA/ISS/AIS/ADS-B)\n")
+		b.WriteString("- Standard Reference Channel Match: None (not in fixed reference list such as NOAA/ISS/AIS/ADS-B)\n")
+	}
+	if spuriousHint != "" {
+		b.WriteString(fmt.Sprintf("- Clock Spurious Check: %s\n", spuriousHint))
+	}
+	if len(notes) > 0 {
+		b.WriteString("- Physical/Scan Context Notes:\n")
+		for _, n := range notes {
+			b.WriteString(fmt.Sprintf("  * %s\n", n))
+		}
 	}
 	if len(flags) > 0 {
 		b.WriteString("- Physical/Temporal Anomaly Hints:\n")
@@ -150,6 +201,8 @@ func EvaluateSignalExpectations(sig *datastore.ScanSignal, match BandMatch, isEN
 
 	return SignalExpectationCheck{
 		KnownChannel:  knownCh,
+		SpuriousHint:  spuriousHint,
+		ContextNotes:  notes,
 		MismatchFlags: flags,
 		PromptSummary: strings.TrimSpace(b.String()),
 	}

@@ -84,9 +84,9 @@ func TestEvaluateSignalExpectations(t *testing.T) {
 		t.Fatalf("expected ISS APRS known channel match")
 	}
 
-	// 2. Narrowband carrier inside Digital TV band -> bandwidth mismatch flag
+	// 2. Narrowband carrier inside Digital TV band -> neutral context note (not anomaly flag)
 	tvNarrowSig := &datastore.ScanSignal{
-		FreqHz:      550000000,
+		FreqHz:      557137500,
 		BandwidthHz: 12500,
 		Flatness:    0.04,
 		HitCount:    10,
@@ -95,9 +95,40 @@ func TestEvaluateSignalExpectations(t *testing.T) {
 	tvMatch := LookupBand(tvNarrowSig.FreqHz, "jp", 36.0, 139.0)
 	tvCheck := EvaluateSignalExpectations(tvNarrowSig, tvMatch, true)
 	if tvCheck.KnownChannel != "" {
-		t.Fatalf("expected no known channel match for 550 MHz, got %q", tvCheck.KnownChannel)
+		t.Fatalf("expected no known channel match for 557.1375 MHz, got %q", tvCheck.KnownChannel)
 	}
-	if len(tvCheck.MismatchFlags) == 0 || !strings.Contains(tvCheck.MismatchFlags[0], "Bandwidth mismatch") {
-		t.Fatalf("expected bandwidth mismatch flag, got %+v", tvCheck.MismatchFlags)
+	if len(tvCheck.MismatchFlags) != 0 {
+		t.Fatalf("expected no mismatch flag for Digital TV pilot peak, got %+v", tvCheck.MismatchFlags)
+	}
+	if len(tvCheck.ContextNotes) == 0 || !strings.Contains(tvCheck.ContextNotes[0], "Digital TV") {
+		t.Fatalf("expected Digital TV context note, got %+v", tvCheck.ContextNotes)
+	}
+
+	// 3. Off-grid ultra-narrow carrier inside FM broadcast band -> mismatch flag
+	fmOffGrid := &datastore.ScanSignal{
+		FreqHz:      83237500,
+		BandwidthHz: 4000,
+		Flatness:    0.02,
+		HitCount:    20,
+		MaxSNR:      20.0,
+	}
+	fmMatch := LookupBand(fmOffGrid.FreqHz, "jp", 36.0, 139.0)
+	fmCheck := EvaluateSignalExpectations(fmOffGrid, fmMatch, true)
+	if len(fmCheck.MismatchFlags) == 0 || !strings.Contains(fmCheck.MismatchFlags[0], "Off-grid") {
+		t.Fatalf("expected off-grid FM mismatch flag, got %+v", fmCheck.MismatchFlags)
+	}
+
+	// 4. RTL-SDR 28.8 MHz crystal harmonic -> spurious hint
+	spurSig := &datastore.ScanSignal{
+		FreqHz:      288000000,
+		BandwidthHz: 2031,
+		Flatness:    0.02,
+		HitCount:    40,
+		MaxSNR:      22.0,
+	}
+	spurMatch := LookupBand(spurSig.FreqHz, "jp", 36.0, 139.0)
+	spurCheck := EvaluateSignalExpectations(spurSig, spurMatch, false)
+	if spurCheck.SpuriousHint == "" || !strings.Contains(spurCheck.SpuriousHint, "28.8 MHz") {
+		t.Fatalf("expected 28.8 MHz spurious hint, got %q", spurCheck.SpuriousHint)
 	}
 }

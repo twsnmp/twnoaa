@@ -59,10 +59,10 @@ You are given ONLY physical RF metadata (frequency, regional band allocation, es
 Evaluate the signal strictly according to the frequency allocation plan of the observer's region (` + regionLabel + `).
 Do NOT speculate about private communication contents.
 
-CRITICAL CLASSIFICATION RUBRIC (be strict — do NOT default to "known" just because the frequency falls inside a broad allocation):
-- "known": ONLY when you can identify a specific, concrete radio service or transmitter type (e.g., FM radio broadcast, ATC AM voice, AIS, NOAA APT, 920MHz LoRa, digital convenience radio), AND the observed bandwidth, spectral flatness, temporal pattern, and spectrogram match that service's physical profile with "high" or "medium" confidence.
-- "unknown": When the signal falls in a broad allocation (e.g., Land Mobile, Amateur, ISM, Public Safety) OR has Physical/Temporal Anomaly Hints, and you CANNOT conclusively identify its specific source/modulation/purpose; OR when physical properties contradict the band (e.g., narrowband CW in a wideband TV/cellular band); OR when confidence is "low" or uncertain.
-- "noise": Internal RTL-SDR spurious (oscillator/USB clock harmonics), local switching/EMI noise, or flat broadband non-communication interference (high spectral flatness).
+CRITICAL CLASSIFICATION RUBRIC:
+- "known": When the frequency allocation, channel grid, bandwidth, temporal pattern, and spectrogram are consistent with a standard radio service expected in that band for the region (e.g., FM radio broadcast, ATC voice/ATIS/ACARS, AIS, NOAA APT, 351MHz digital convenience radio, 429MHz/920MHz LPWA/smart meter, amateur radio/repeater, or Digital TV/cellular pilot carriers). Individual licensee/callsign identification is NOT required for "known" when the service type clearly matches the band profile with "high" or "medium" confidence.
+- "unknown": ONLY when Physical/Temporal Anomaly Hints indicate a real mismatch (e.g., off-grid carrier, signal in a protected/guard band), OR when the signal does not match any standard service in that band and cannot be explained as hardware spurious/noise, OR when confidence is "low".
+- "noise": Internal RTL-SDR spurious (e.g., 28.8 MHz crystal harmonics, 48 MHz USB/PC clock harmonics), continuous unmodulated local clock leakage, or flat broadband EMI/switching noise (high spectral flatness).
 
 Respond strictly in valid JSON with the following schema (no markdown code fence wrapper if possible):
 {
@@ -76,10 +76,10 @@ Respond strictly in valid JSON with the following schema (no markdown code fence
 電波法（秘密の保護）に配慮し、復調音声や通信内容は一切扱わず、物理メタデータ（中心周波数、地域の割当区分、推定帯域幅、SNR、出現時間帯、観測地、物理・時間整合性ヒント）および狭帯域ウォーターフォール画像（±50 kHz）のみから電波の目的・変調方式・種別を推定してください。
 観測地の地域（` + regionLabel + `）の周波数割当計画に基づいて分析してください。
 
-【重要：厳格な判定基準（単に割当帯域に収まっているだけで "known" にしないこと）】
-- "known"（既知）: 具体的な無線システムや送信源（例: ワイドFM放送、航空管制AM、AIS、NOAA気象衛星、920MHz LoRa、デジタル簡易無線など）を具体的に特定でき、かつ実測の帯域幅・Flatness・出現時間パターン・スペクトログラムがその仕様と矛盾せず、確信度が "high" または "medium" の場合のみ。
-- "unknown"（未知・要調査）: 割当区分（「陸上移動・業務無線」「アマチュア無線」「ISM」等）には該当しても具体的な送信源・変調・用途を断定できない場合、物理・時間パターンに不整合（例: 広帯域TV/携帯帯の中の狭帯域キャリア、間欠帯域での24時間連続波など）がある場合、または確信度が "low" /「〜の可能性がある」「特定困難」と留保せざるを得ない場合。
-- "noise"（ノイズ・スプリアス）: RTL-SDR内部スプリアス（クロック高調波等）、周辺機器のスイッチングノイズ/EMI、またはFlatnessが高く非通信性と判断できる妨害波。
+【判定基準（地域の周波数割当・物理特徴・スキャン特性に基づくバランス判定）】
+- "known"（既知）: 周波数割当・チャンネル間隔・帯域幅・出現時間パターン・スペクトログラムが、その帯域で想定される標準的な無線業務（例: FMラジオ放送、航空管制/ATIS/ACARS、AIS、NOAA気象衛星、351MHzデジタル簡易無線、429MHz/920MHz特定小電力・スマートメータ、アマチュア無線/レピータ、地デジ/携帯基地局のパイロット成分等）と整合する場合。復調音声なしの物理観測では個別の免許人名までは特定できないため、無線システム種別が帯域プロファイルと矛盾なく一致し確信度が "high" または "medium" であれば "known" と判定すること。
+- "unknown"（未知・要調査）: 物理・時間整合性ヒントで明確な不整合（チャンネルグリッド逸脱、保護/ガード帯域内の信号等）がある場合、該当帯域の標準業務と一致せず内部スプリアスとも断定できない場合、または確信度が "low" で判断を留保すべき場合のみ。
+- "noise"（ノイズ・スプリアス）: RTL-SDR内部スプリアス（28.8MHz水晶高調波、48MHz USB/PCクロック高調波等）、周辺機器のスイッチングノイズ/EMI、またはFlatnessが高く非通信性と判断できる妨害波。
 
 必ず以下のJSON形式のみで回答してください：
 {
@@ -123,7 +123,10 @@ Respond strictly in valid JSON with the following schema (no markdown code fence
 		},
 	}
 
-	resp, err := model.GenerateContent(ctx, messages, llms.WithMaxTokens(1500))
+	resp, err := model.GenerateContent(ctx, messages,
+		llms.WithMaxTokens(4096),
+		llms.WithTemperature(0.1),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("LLM generation failed: %w", err)
 	}
