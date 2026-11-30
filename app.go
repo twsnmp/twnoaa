@@ -53,6 +53,8 @@ type App struct {
 	scanning         bool
 	scanCancel       context.CancelFunc
 	manualMonitor    bool
+	scanAIMu         sync.Mutex
+	scanAIRunning    bool
 }
 
 func NewApp(version, commit string) *App {

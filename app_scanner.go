@@ -306,67 +306,199 @@ func (a *App) BatchAnalyzeScanSignals(ids []string, lang string) string {
 		return "No signals selected"
 	}
 
+	a.scanAIMu.Lock()
+	if a.scanAIRunning {
+		a.scanAIMu.Unlock()
+		return "Batch AI analysis is already running"
+	}
+	a.scanAIRunning = true
+	a.scanAIMu.Unlock()
+
 	go func() {
+		defer func() {
+			a.scanAIMu.Lock()
+			a.scanAIRunning = false
+			a.scanAIMu.Unlock()
+		}()
+
 		cfg := a.store.GetConfig()
-		total := len(ids)
 		ctx := a.ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}
 
-		for i, id := range ids {
-			sig, ok := a.store.GetScanSignal(id)
-			if !ok {
-				continue
-			}
-
+		emitProgress := func(payload map[string]interface{}) {
 			if a.ctx != nil {
-				runtime.EventsEmit(a.ctx, "scan_ai_progress", map[string]interface{}{
-					"total":        total,
-					"current":      i + 1,
-					"current_freq": sig.FreqHz,
-					"done":         false,
-				})
+				runtime.EventsEmit(a.ctx, "scan_ai_progress", payload)
 			}
-
-			res, err := ai.AnalyzeScanSignal(ctx, cfg, sig, lang)
-			if err != nil {
-				logger.Errorf("SCANNER", "AI analysis failed for %.4f MHz: %v", float64(sig.FreqHz)/1e6, err)
-				if a.ctx != nil {
-					runtime.EventsEmit(a.ctx, "scan_ai_progress", map[string]interface{}{
-						"total":        total,
-						"current":      i + 1,
-						"current_freq": sig.FreqHz,
-						"done":         false,
-						"error":        err.Error(),
-					})
-				}
-				continue
-			}
-
-			sig.AIAnalyzed = true
-			sig.AIStatus = res.Status
-			sig.AILabel = res.Label
-			sig.AIConfidence = res.Confidence
-			sig.AIAnalysis = res.AnalysisMD
-			sig.AIAnalysisDate = time.Now()
-			_ = a.store.UpsertScanSignal(sig)
-
+		}
+		emitSignal := func(sig *datastore.ScanSignal) {
 			if a.ctx != nil {
 				runtime.EventsEmit(a.ctx, "scan_signal", sig)
 			}
 		}
 
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "scan_ai_progress", map[string]interface{}{
-				"total":   total,
-				"current": total,
-				"done":    true,
-			})
-		}
+		a.runBatchScanAnalysis(
+			ctx,
+			ids,
+			ai.DefaultBatchPacing(cfg.ActiveProvider),
+			ai.DefaultBatchMaxRetries,
+			ai.DefaultBatchInitialBackoff,
+			ai.DefaultBatchMaxBackoff,
+			func(callCtx context.Context, sig *datastore.ScanSignal) (*ai.ScanAnalysisResult, error) {
+				return ai.AnalyzeScanSignal(callCtx, cfg, sig, lang)
+			},
+			sleepWithContext,
+			emitProgress,
+			emitSignal,
+		)
 	}()
 
 	return fmt.Sprintf("Started batch AI analysis for %d signals", len(ids))
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (a *App) runBatchScanAnalysis(
+	ctx context.Context,
+	ids []string,
+	initialPacing time.Duration,
+	maxRetries int,
+	initialBackoff time.Duration,
+	maxBackoff time.Duration,
+	analyzeFn func(context.Context, *datastore.ScanSignal) (*ai.ScanAnalysisResult, error),
+	sleepFn func(context.Context, time.Duration) bool,
+	emitProgress func(map[string]interface{}),
+	emitSignal func(*datastore.ScanSignal),
+) (succeeded int, failed int, lastErr string) {
+	total := len(ids)
+	pacing := initialPacing
+
+	for i, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+
+		if i > 0 && pacing > 0 {
+			if !sleepFn(ctx, pacing) {
+				break
+			}
+		}
+
+		sig, ok := a.store.GetScanSignal(id)
+		if !ok {
+			continue
+		}
+
+		if emitProgress != nil {
+			emitProgress(map[string]interface{}{
+				"total":        total,
+				"current":      i + 1,
+				"current_freq": sig.FreqHz,
+				"done":         false,
+				"succeeded":    succeeded,
+				"failed":       failed,
+			})
+		}
+
+		var res *ai.ScanAnalysisResult
+		var err error
+		for attempt := 0; attempt <= maxRetries; attempt++ {
+			res, err = analyzeFn(ctx, sig)
+			if err == nil {
+				break
+			}
+
+			retryable, isRateLimit, retryAfter := ai.ClassifyRetryableError(err)
+			if !retryable || attempt >= maxRetries {
+				break
+			}
+
+			if isRateLimit {
+				pacing = ai.NextAdaptivePacing(pacing, ai.DefaultBatchMaxPacing)
+			}
+
+			wait := ai.ComputeRetryDelay(attempt, retryAfter, initialBackoff, maxBackoff)
+			logger.Warnf("SCANNER", "AI analysis retry %d/%d for %.4f MHz in %v (pacing=%v): %v",
+				attempt+1, maxRetries, float64(sig.FreqHz)/1e6, wait, pacing, err)
+
+			if emitProgress != nil {
+				emitProgress(map[string]interface{}{
+					"total":          total,
+					"current":        i + 1,
+					"current_freq":   sig.FreqHz,
+					"done":           false,
+					"retrying":       true,
+					"retry_attempt":  attempt + 1,
+					"max_retries":    maxRetries,
+					"retry_wait_sec": int(wait.Round(time.Second).Seconds()),
+					"error":          err.Error(),
+					"succeeded":      succeeded,
+					"failed":         failed,
+				})
+			}
+
+			if !sleepFn(ctx, wait) {
+				err = ctx.Err()
+				break
+			}
+		}
+
+		if err != nil {
+			failed++
+			lastErr = err.Error()
+			logger.Errorf("SCANNER", "AI analysis failed for %.4f MHz: %v", float64(sig.FreqHz)/1e6, err)
+			if emitProgress != nil {
+				emitProgress(map[string]interface{}{
+					"total":        total,
+					"current":      i + 1,
+					"current_freq": sig.FreqHz,
+					"done":         false,
+					"error":        err.Error(),
+					"succeeded":    succeeded,
+					"failed":       failed,
+				})
+			}
+			continue
+		}
+
+		sig.AIAnalyzed = true
+		sig.AIStatus = res.Status
+		sig.AILabel = res.Label
+		sig.AIConfidence = res.Confidence
+		sig.AIAnalysis = res.AnalysisMD
+		sig.AIAnalysisDate = time.Now()
+		_ = a.store.UpsertScanSignal(sig)
+		succeeded++
+
+		if emitSignal != nil {
+			emitSignal(sig)
+		}
+	}
+
+	if emitProgress != nil {
+		emitProgress(map[string]interface{}{
+			"total":      total,
+			"current":    total,
+			"done":       true,
+			"succeeded":  succeeded,
+			"failed":     failed,
+			"last_error": lastErr,
+		})
+	}
+	return succeeded, failed, lastErr
 }
 
 // SetScanSignalStatus allows manually overriding a signal's classification ("known", "unknown", or "noise").

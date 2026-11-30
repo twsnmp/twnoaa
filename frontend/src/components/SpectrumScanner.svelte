@@ -37,7 +37,19 @@
   let sortBy = $state('last_seen') // last_seen | max_snr | hit_count | freq_hz
   let showOverviewChart = $state(true)
 
-  let aiProgress = $state({ active: false, total: 0, current: 0, current_freq: 0, error: '' })
+  let aiProgress = $state({
+    active: false,
+    total: 0,
+    current: 0,
+    current_freq: 0,
+    error: '',
+    retrying: false,
+    retry_attempt: 0,
+    max_retries: 0,
+    retry_wait_sec: 0,
+    succeeded: 0,
+    failed: 0
+  })
   let actionMsg = $state('')
 
   const categorySummary = $derived.by(() => {
@@ -127,15 +139,43 @@
       window.runtime.EventsOn('scan_ai_progress', (p) => {
         if (!p) return
         if (p.done) {
-          aiProgress = { active: false, total: p.total, current: p.total, current_freq: 0, error: '' }
-          actionMsg = i18n.currentLocale === 'ja' ? 'バッチAI解析が完了しました' : 'Batch AI analysis completed'
+          const succeeded = p.succeeded || 0
+          const failed = p.failed || 0
+          aiProgress = {
+            active: false,
+            total: p.total || 0,
+            current: p.total || 0,
+            current_freq: 0,
+            error: failed > 0 ? (p.last_error || '') : '',
+            retrying: false,
+            retry_attempt: 0,
+            max_retries: 0,
+            retry_wait_sec: 0,
+            succeeded,
+            failed
+          }
+          if (failed > 0) {
+            actionMsg = i18n.currentLocale === 'ja'
+              ? `バッチAI解析完了: ${succeeded}件成功 / ${failed}件失敗 (${p.last_error || ''})`
+              : `Batch AI analysis completed: ${succeeded} succeeded, ${failed} failed (${p.last_error || ''})`
+          } else {
+            actionMsg = i18n.currentLocale === 'ja'
+              ? `バッチAI解析が完了しました (${succeeded || p.total || 0}件)`
+              : `Batch AI analysis completed (${succeeded || p.total || 0})`
+          }
         } else {
           aiProgress = {
             active: true,
             total: p.total || 0,
             current: p.current || 0,
             current_freq: p.current_freq || 0,
-            error: p.error || ''
+            error: p.error || '',
+            retrying: Boolean(p.retrying),
+            retry_attempt: p.retry_attempt || 0,
+            max_retries: p.max_retries || 0,
+            retry_wait_sec: p.retry_wait_sec || 0,
+            succeeded: p.succeeded || 0,
+            failed: p.failed || 0
           }
         }
       })
@@ -201,7 +241,19 @@
 
   async function runBatchAI(ids) {
     if (!ids || ids.length === 0 || !window.go?.main?.App?.BatchAnalyzeScanSignals) return
-    aiProgress = { active: true, total: ids.length, current: 0, current_freq: 0, error: '' }
+    aiProgress = {
+      active: true,
+      total: ids.length,
+      current: 0,
+      current_freq: 0,
+      error: '',
+      retrying: false,
+      retry_attempt: 0,
+      max_retries: 0,
+      retry_wait_sec: 0,
+      succeeded: 0,
+      failed: 0
+    }
     actionMsg = await window.go.main.App.BatchAnalyzeScanSignals(ids, i18n.currentLocale)
   }
 
@@ -368,7 +420,13 @@
             freq: aiProgress.current_freq ? (aiProgress.current_freq / 1e6).toFixed(4) : '...'
           })}
         </span>
-        {#if aiProgress.error}
+        {#if aiProgress.retrying}
+          <span class="text-amber-300 ml-2">
+            {i18n.currentLocale === 'ja'
+              ? `レート制限/一時エラーのため ${aiProgress.retry_wait_sec}秒後にリトライ (${aiProgress.retry_attempt}/${aiProgress.max_retries})...`
+              : `Rate limited, retrying in ${aiProgress.retry_wait_sec}s (${aiProgress.retry_attempt}/${aiProgress.max_retries})...`}
+          </span>
+        {:else if aiProgress.error}
           <span class="text-rose-300 ml-2">({aiProgress.error})</span>
         {/if}
       </div>

@@ -3,10 +3,12 @@ package gemini
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tmc/langchaingo/llms"
 )
@@ -163,5 +165,45 @@ func TestGenerateContent_APIError(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "model overloaded") {
 		t.Fatalf("expected formatted 503 error, got: %v", err)
+	}
+}
+
+func TestGenerateContent_RateLimitErrorWithRetryAfter(t *testing.T) {
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := newJSONResponse(http.StatusTooManyRequests, `{
+				"error": {
+					"code": 429,
+					"message": "Quota exceeded for quota metric",
+					"status": "RESOURCE_EXHAUSTED",
+					"details": [{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12s"}]
+				}
+			}`)
+			resp.Header.Set("Retry-After", "8")
+			return resp, nil
+		}),
+	}
+
+	client, err := New(
+		WithAPIKey("test-key"),
+		WithBaseURL("https://example.test"),
+		WithHTTPClient(httpClient),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	_, err = client.GenerateContent(context.Background(), []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeHuman, "hello"),
+	})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *APIError, got %T (%v)", err, err)
+	}
+	if !apiErr.IsRateLimit() {
+		t.Fatalf("expected IsRateLimit() == true, got false")
+	}
+	if apiErr.RetryAfter != 12*time.Second {
+		t.Fatalf("expected RetryAfter=12s (max of header and detail), got %v", apiErr.RetryAfter)
 	}
 }

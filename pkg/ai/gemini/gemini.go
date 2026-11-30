@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tmc/langchaingo/llms"
 )
@@ -140,7 +142,7 @@ func (c *Client) GenerateContent(
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, formatAPIError(resp.StatusCode, body)
+		return nil, formatAPIError(resp.StatusCode, resp.Header, body)
 	}
 
 	var apiResp generateContentResponse
@@ -148,7 +150,13 @@ func (c *Client) GenerateContent(
 		return nil, fmt.Errorf("failed to decode gemini response: %w (body: %s)", err, truncateBody(body))
 	}
 	if apiResp.Error != nil {
-		return nil, fmt.Errorf("gemini API error (%d %s): %s", apiResp.Error.Code, apiResp.Error.Status, apiResp.Error.Message)
+		return nil, &APIError{
+			HTTPStatus: resp.StatusCode,
+			Code:       apiResp.Error.Code,
+			Status:     apiResp.Error.Status,
+			Message:    apiResp.Error.Message,
+			RetryAfter: parseRetryDelayDetails(apiResp.Error.Details),
+		}
 	}
 	if len(apiResp.Candidates) == 0 {
 		return nil, errors.New("no content in gemini response")
@@ -344,14 +352,84 @@ func convertResponse(apiResp *generateContentResponse) *llms.ContentResponse {
 	return &llms.ContentResponse{Choices: choices}
 }
 
-func formatAPIError(statusCode int, body []byte) error {
+// APIError represents an HTTP/API error returned by the Gemini API.
+type APIError struct {
+	HTTPStatus int
+	Code       int
+	Status     string
+	Message    string
+	RetryAfter time.Duration
+	RawBody    string
+}
+
+func (e *APIError) Error() string {
+	if e.Message != "" || e.Status != "" {
+		return fmt.Sprintf("gemini API error %d (%s): %s", e.HTTPStatus, e.Status, e.Message)
+	}
+	return fmt.Sprintf("gemini API HTTP %d: %s", e.HTTPStatus, e.RawBody)
+}
+
+// IsRateLimit reports whether the error indicates a quota or rate-limit rejection.
+func (e *APIError) IsRateLimit() bool {
+	return e.HTTPStatus == http.StatusTooManyRequests || strings.EqualFold(e.Status, "RESOURCE_EXHAUSTED")
+}
+
+func formatAPIError(statusCode int, headers http.Header, body []byte) error {
+	retryAfter := parseRetryAfterHeader(headers)
 	var errResp struct {
 		Error *apiError `json:"error"`
 	}
 	if err := json.Unmarshal(body, &errResp); err == nil && errResp.Error != nil {
-		return fmt.Errorf("gemini API error %d (%s): %s", statusCode, errResp.Error.Status, errResp.Error.Message)
+		if d := parseRetryDelayDetails(errResp.Error.Details); d > retryAfter {
+			retryAfter = d
+		}
+		return &APIError{
+			HTTPStatus: statusCode,
+			Code:       errResp.Error.Code,
+			Status:     errResp.Error.Status,
+			Message:    errResp.Error.Message,
+			RetryAfter: retryAfter,
+		}
 	}
-	return fmt.Errorf("gemini API HTTP %d: %s", statusCode, truncateBody(body))
+	return &APIError{
+		HTTPStatus: statusCode,
+		RetryAfter: retryAfter,
+		RawBody:    truncateBody(body),
+	}
+}
+
+func parseRetryAfterHeader(headers http.Header) time.Duration {
+	if headers == nil {
+		return 0
+	}
+	val := strings.TrimSpace(headers.Get("Retry-After"))
+	if val == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(val); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(val); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func parseRetryDelayDetails(details []json.RawMessage) time.Duration {
+	var maxDelay time.Duration
+	for _, raw := range details {
+		var d struct {
+			RetryDelay string `json:"retryDelay"`
+		}
+		if err := json.Unmarshal(raw, &d); err == nil && d.RetryDelay != "" {
+			if parsed, err := time.ParseDuration(strings.TrimSpace(d.RetryDelay)); err == nil && parsed > maxDelay {
+				maxDelay = parsed
+			}
+		}
+	}
+	return maxDelay
 }
 
 func truncateBody(body []byte) string {
@@ -412,7 +490,8 @@ type usageMetadata struct {
 }
 
 type apiError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Status  string `json:"status"`
+	Code    int               `json:"code"`
+	Message string            `json:"message"`
+	Status  string            `json:"status"`
+	Details []json.RawMessage `json:"details,omitempty"`
 }
