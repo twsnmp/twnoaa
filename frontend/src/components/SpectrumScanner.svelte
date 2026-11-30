@@ -5,7 +5,8 @@
   import {
     Radar, Play, Square, ShieldAlert, Bot, Trash2, Search,
     Radio, RefreshCw, Sparkles, CheckSquare, Square as SquareIcon,
-    HelpCircle, CheckCircle2, VolumeX, Clock, Activity, BarChart3
+    HelpCircle, CheckCircle2, VolumeX, Clock, Activity, BarChart3,
+    ArrowUp, ArrowDown, ArrowUpDown
   } from '@lucide/svelte'
   import { i18n } from '../i18n.svelte.js'
   import ScanOverviewChart from './ScanOverviewChart.svelte'
@@ -32,9 +33,10 @@
   let isLoadingSpec = $state(false)
 
   let searchQuery = $state('')
-  let filterMode = $state('all') // all | unanalyzed | unknown | known | noise | has_spec
+  let filterMode = $state('all') // all | unanalyzed | unknown | known | noise | has_spec | selected
   let categoryFilter = $state('all')
-  let sortBy = $state('last_seen') // last_seen | max_snr | hit_count | freq_hz
+  let sortBy = $state('last_seen') // freq_hz | band_allocation | max_snr | bandwidth_hz | hit_count | ai_status | last_seen
+  let sortDir = $state('desc') // asc | desc
   let showOverviewChart = $state(true)
 
   let aiProgress = $state({
@@ -72,6 +74,7 @@
       if (filterMode === 'known' && s.ai_status !== 'known') return false
       if (filterMode === 'noise' && s.ai_status !== 'noise') return false
       if (filterMode === 'has_spec' && !s.spectrogram_path) return false
+      if (filterMode === 'selected' && !selectedIds.has(s.id)) return false
       if (categoryFilter !== 'all' && (s.band_category || 'other') !== categoryFilter) return false
 
       if (q) {
@@ -86,13 +89,46 @@
       return true
     })
 
+    const aiOrder = (s) => {
+      if (!s.ai_analyzed) return 1
+      if (s.ai_status === 'unknown') return 0
+      if (s.ai_status === 'known') return 2
+      if (s.ai_status === 'noise') return 3
+      return 4
+    }
+
+    const dir = sortDir === 'asc' ? 1 : -1
     list = [...list].sort((a, b) => {
-      if (sortBy === 'max_snr') return (b.max_snr || 0) - (a.max_snr || 0)
-      if (sortBy === 'hit_count') return (b.hit_count || 0) - (a.hit_count || 0)
-      if (sortBy === 'freq_hz') return (a.freq_hz || 0) - (b.freq_hz || 0)
-      return new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime()
+      let cmp = 0
+      if (sortBy === 'freq_hz') {
+        cmp = (a.freq_hz || 0) - (b.freq_hz || 0)
+      } else if (sortBy === 'band_allocation') {
+        cmp = getAlloc(a).localeCompare(getAlloc(b), i18n.currentLocale === 'ja' ? 'ja' : 'en')
+      } else if (sortBy === 'max_snr') {
+        cmp = (a.max_snr || 0) - (b.max_snr || 0)
+      } else if (sortBy === 'bandwidth_hz') {
+        cmp = (a.bandwidth_hz || 0) - (b.bandwidth_hz || 0)
+      } else if (sortBy === 'hit_count') {
+        cmp = (a.hit_count || 0) - (b.hit_count || 0)
+      } else if (sortBy === 'ai_status') {
+        cmp = aiOrder(a) - aiOrder(b)
+      } else {
+        cmp = new Date(a.last_seen).getTime() - new Date(b.last_seen).getTime()
+      }
+      if (cmp !== 0) return cmp * dir
+      return (a.freq_hz || 0) - (b.freq_hz || 0)
     })
     return list
+  })
+
+  const hiddenSelectedCount = $derived.by(() => {
+    if (selectedIds.size === 0) return 0
+    const visibleIds = new Set(filteredSignals.map((s) => s.id))
+    let count = 0
+    for (const id of selectedIds) {
+      if (!visibleIds.has(id)) count++
+    }
+    return count
   })
 
   const allVisibleSelected = $derived(
@@ -226,6 +262,28 @@
       const next = new Set(selectedIds)
       for (const s of filteredSignals) next.add(s.id)
       selectedIds = next
+    }
+  }
+
+  function toggleSort(col) {
+    if (sortBy === col) {
+      sortDir = sortDir === 'asc' ? 'desc' : 'asc'
+    } else {
+      sortBy = col
+      sortDir = (col === 'freq_hz' || col === 'band_allocation' || col === 'ai_status') ? 'asc' : 'desc'
+    }
+  }
+
+  function showSelectedOnly() {
+    searchQuery = ''
+    categoryFilter = 'all'
+    filterMode = 'selected'
+  }
+
+  function clearSelection() {
+    selectedIds = new Set()
+    if (filterMode === 'selected') {
+      filterMode = 'all'
     }
   }
 
@@ -464,16 +522,7 @@
         <option value="known">{i18n.t('scanner.filterKnown')}</option>
         <option value="noise">{i18n.t('scanner.filterNoise')}</option>
         <option value="has_spec">{i18n.t('scanner.filterHasSpec')}</option>
-      </select>
-
-      <select
-        bind:value={sortBy}
-        class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
-      >
-        <option value="last_seen">{i18n.t('scanner.sortLastSeen')}</option>
-        <option value="max_snr">{i18n.t('scanner.sortMaxSNR')}</option>
-        <option value="hit_count">{i18n.t('scanner.sortHitCount')}</option>
-        <option value="freq_hz">{i18n.t('scanner.sortFreq')}</option>
+        <option value="selected">{i18n.t('scanner.filterSelected')} ({selectedIds.size})</option>
       </select>
     </div>
 
@@ -534,6 +583,27 @@
   <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 overflow-hidden">
     <!-- Left: Signal Table -->
     <div class="{activeSignal ? 'lg:col-span-7' : 'lg:col-span-12'} bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden flex flex-col">
+      {#if hiddenSelectedCount > 0}
+        <div class="bg-amber-950/50 border-b border-amber-500/30 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-amber-200 shrink-0">
+          <span>{i18n.t('scanner.hiddenSelectedNotice', { count: hiddenSelectedCount })}</span>
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onclick={showSelectedOnly}
+              class="px-2 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold cursor-pointer transition-colors"
+            >
+              {i18n.t('scanner.showSelectedOnly')}
+            </button>
+            <button
+              type="button"
+              onclick={clearSelection}
+              class="px-2 py-0.5 rounded-md bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] cursor-pointer transition-colors"
+            >
+              {i18n.t('scanner.clearSelection')}
+            </button>
+          </div>
+        </div>
+      {/if}
       <div class="overflow-auto flex-1">
         <table class="w-full text-left border-collapse">
           <thead class="bg-slate-950/90 sticky top-0 z-10 text-[11px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-800">
@@ -547,13 +617,132 @@
                   {/if}
                 </button>
               </th>
-              <th class="px-2.5 py-1.5">{i18n.t('scanner.colFreq')}</th>
-              <th class="px-2.5 py-1.5">{i18n.t('scanner.colAllocation')}</th>
-              <th class="px-2.5 py-1.5 text-right">{i18n.t('scanner.colSNR')}</th>
-              <th class="px-2.5 py-1.5 text-right">{i18n.t('scanner.colBW')}</th>
-              <th class="px-2.5 py-1.5 text-right">{i18n.t('scanner.colHits')}</th>
-              <th class="px-2.5 py-1.5">{i18n.t('scanner.colAI')}</th>
-              <th class="px-2.5 py-1.5">{i18n.t('scanner.colLastSeen')}</th>
+              <th class="px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onclick={() => toggleSort('freq_hz')}
+                  class="group inline-flex items-center gap-1 cursor-pointer hover:text-slate-200 transition-colors {sortBy === 'freq_hz' ? 'text-cyan-300' : ''}"
+                >
+                  <span>{i18n.t('scanner.colFreq')}</span>
+                  {#if sortBy === 'freq_hz'}
+                    {#if sortDir === 'asc'}
+                      <ArrowUp class="w-3 h-3 shrink-0" />
+                    {:else}
+                      <ArrowDown class="w-3 h-3 shrink-0" />
+                    {/if}
+                  {:else}
+                    <ArrowUpDown class="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  {/if}
+                </button>
+              </th>
+              <th class="px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onclick={() => toggleSort('band_allocation')}
+                  class="group inline-flex items-center gap-1 cursor-pointer hover:text-slate-200 transition-colors {sortBy === 'band_allocation' ? 'text-cyan-300' : ''}"
+                >
+                  <span>{i18n.t('scanner.colAllocation')}</span>
+                  {#if sortBy === 'band_allocation'}
+                    {#if sortDir === 'asc'}
+                      <ArrowUp class="w-3 h-3 shrink-0" />
+                    {:else}
+                      <ArrowDown class="w-3 h-3 shrink-0" />
+                    {/if}
+                  {:else}
+                    <ArrowUpDown class="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  {/if}
+                </button>
+              </th>
+              <th class="px-2.5 py-1.5 text-right">
+                <button
+                  type="button"
+                  onclick={() => toggleSort('max_snr')}
+                  class="group inline-flex items-center justify-end gap-1 w-full cursor-pointer hover:text-slate-200 transition-colors {sortBy === 'max_snr' ? 'text-cyan-300' : ''}"
+                >
+                  <span>{i18n.t('scanner.colSNR')}</span>
+                  {#if sortBy === 'max_snr'}
+                    {#if sortDir === 'asc'}
+                      <ArrowUp class="w-3 h-3 shrink-0" />
+                    {:else}
+                      <ArrowDown class="w-3 h-3 shrink-0" />
+                    {/if}
+                  {:else}
+                    <ArrowUpDown class="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  {/if}
+                </button>
+              </th>
+              <th class="px-2.5 py-1.5 text-right">
+                <button
+                  type="button"
+                  onclick={() => toggleSort('bandwidth_hz')}
+                  class="group inline-flex items-center justify-end gap-1 w-full cursor-pointer hover:text-slate-200 transition-colors {sortBy === 'bandwidth_hz' ? 'text-cyan-300' : ''}"
+                >
+                  <span>{i18n.t('scanner.colBW')}</span>
+                  {#if sortBy === 'bandwidth_hz'}
+                    {#if sortDir === 'asc'}
+                      <ArrowUp class="w-3 h-3 shrink-0" />
+                    {:else}
+                      <ArrowDown class="w-3 h-3 shrink-0" />
+                    {/if}
+                  {:else}
+                    <ArrowUpDown class="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  {/if}
+                </button>
+              </th>
+              <th class="px-2.5 py-1.5 text-right">
+                <button
+                  type="button"
+                  onclick={() => toggleSort('hit_count')}
+                  class="group inline-flex items-center justify-end gap-1 w-full cursor-pointer hover:text-slate-200 transition-colors {sortBy === 'hit_count' ? 'text-cyan-300' : ''}"
+                >
+                  <span>{i18n.t('scanner.colHits')}</span>
+                  {#if sortBy === 'hit_count'}
+                    {#if sortDir === 'asc'}
+                      <ArrowUp class="w-3 h-3 shrink-0" />
+                    {:else}
+                      <ArrowDown class="w-3 h-3 shrink-0" />
+                    {/if}
+                  {:else}
+                    <ArrowUpDown class="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  {/if}
+                </button>
+              </th>
+              <th class="px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onclick={() => toggleSort('ai_status')}
+                  class="group inline-flex items-center gap-1 cursor-pointer hover:text-slate-200 transition-colors {sortBy === 'ai_status' ? 'text-cyan-300' : ''}"
+                >
+                  <span>{i18n.t('scanner.colAI')}</span>
+                  {#if sortBy === 'ai_status'}
+                    {#if sortDir === 'asc'}
+                      <ArrowUp class="w-3 h-3 shrink-0" />
+                    {:else}
+                      <ArrowDown class="w-3 h-3 shrink-0" />
+                    {/if}
+                  {:else}
+                    <ArrowUpDown class="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  {/if}
+                </button>
+              </th>
+              <th class="px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onclick={() => toggleSort('last_seen')}
+                  class="group inline-flex items-center gap-1 cursor-pointer hover:text-slate-200 transition-colors {sortBy === 'last_seen' ? 'text-cyan-300' : ''}"
+                >
+                  <span>{i18n.t('scanner.colLastSeen')}</span>
+                  {#if sortBy === 'last_seen'}
+                    {#if sortDir === 'asc'}
+                      <ArrowUp class="w-3 h-3 shrink-0" />
+                    {:else}
+                      <ArrowDown class="w-3 h-3 shrink-0" />
+                    {/if}
+                  {:else}
+                    <ArrowUpDown class="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  {/if}
+                </button>
+              </th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-800/70 text-xs">
