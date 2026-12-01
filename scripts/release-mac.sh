@@ -248,13 +248,18 @@ ARCH_SUFFIX=$(echo "$PLATFORM" | cut -d'/' -f2)
 UNSIGNED_PKG="dist/twnoaa-unsigned.pkg"
 SIGNED_PKG="dist/twnoaa-${VERSION}-darwin-${ARCH_SUFFIX}.pkg"
 COMPONENT_PLIST="dist/components.plist"
+PKG_ROOT="dist/pkg_root"
 
 info "Creating the installer package..."
-pkgbuild --analyze --root "dist" "$COMPONENT_PLIST"
+rm -rf "$PKG_ROOT"
+mkdir -p "$PKG_ROOT"
+ditto "$APP_PATH" "$PKG_ROOT/twnoaa.app"
+
+pkgbuild --analyze --root "$PKG_ROOT" "$COMPONENT_PLIST"
 plutil -replace 0.BundleIsRelocatable -bool NO "$COMPONENT_PLIST"
 
-pkgbuild --root "dist" --component-plist "$COMPONENT_PLIST" --install-location "/Applications" "$UNSIGNED_PKG"
-rm -f "$COMPONENT_PLIST"
+pkgbuild --root "$PKG_ROOT" --component-plist "$COMPONENT_PLIST" --install-location "/Applications" "$UNSIGNED_PKG"
+rm -rf "$PKG_ROOT" "$COMPONENT_PLIST"
 success "Installer package created at $UNSIGNED_PKG"
 
 # Step 7: Sign the installer package
