@@ -44,7 +44,7 @@
   let isLoadingStorage = $state(false)
   let showDeleteAllModal = $state(false)
   let isDeletingAllRaw = $state(false)
-  let appVersion = $state('v0.3.0')
+  let appVersion = $state('v0.4.0')
 
   async function loadVersion() {
     try {

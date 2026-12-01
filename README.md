@@ -24,6 +24,7 @@
   - **METEOR-M2 LRPT**: QPSK demodulation, Costas loop carrier recovery, RRC matched filtering, Viterbi & Reed-Solomon error correction for high-resolution multispectral imagery (with resilient timestamp outlier handling & automatic clock fallback).
   - **SSTV**: ISS (International Space Station) and amateur radio space image decoding (Martin, Scottie, and other modes) with NBFM demodulation and no-signal snow-image suppression.
 - 📡 **ISS APRS Packet Telemetry & Real-Time Monitor** — Dual-branch demodulation of 1200 bps AFSK / AX.25 packets with strict header validation from the International Space Station (ARISS), featuring live callsign tracking, Maidenhead Grid Locator resolution, one-click Google Maps / aprs.fi integration, and **AI packet explanation**.
+- 📶 **Idle-Time Wideband Spectrum Scanner & AI Identification** — Automatically sweeps the wideband RF spectrum (24–1766 MHz) between satellite passes (with configurable pre-AOS preemption), detects artificial signals, matches regional band plans (MIC / FCC / CEPT / ITU-R3), captures ±50 kHz spectrograms, and runs batch AI classification with rate-limit retry and adaptive pacing.
 - 🤖 **Unified AI Analysis & Cat Animation** — Passes decoded satellite images, **ISS FM Voice audio**, and **APRS packet logs** to Multimodal LLMs (**Google Gemini**, **OpenRouter**, **OpenAI / OpenAI-Compatible**, **Anthropic**, or local **Ollama**) to produce meteorological insights, voice transcriptions/summaries, and packet analyses, accompanied by a delightful animated cat character during reasoning.
 - 📼 **Raw I/Q Data Recording & Replay** — Capture live raw RF signals to disk and replay them anytime with different filter parameters or decoder algorithms.
 - 💾 **Local-First Persistent Storage** — Embedded bbolt key-value database securely stores all pass records, decoded images, and AI reports completely on your local machine.
@@ -154,7 +155,20 @@ twnoaa features a streamlined tabbed layout for tracking, receiving, and analyzi
   - Incremental text filtering by callsign or content, auto-scroll toggle, and one-click log clearing.
   - Select any packet and click **"AI Explain Packet"** to generate an AI-powered breakdown of the callsign, digipeater path, position/grid, and telemetry payload directly in the detail pane.
 
-### 5. Satellite Image Gallery (Image Gallery)
+### 5. Idle Spectrum Scanner (Scanner)
+![Idle Spectrum Scanner](images/screen_scanner_en.png)
+
+- **Automated Idle-Time Scanning & Pre-AOS Preemption**:
+  - Sweeps the wideband spectrum during idle intervals between satellite passes and automatically yields before an upcoming satellite pass (configurable AOS preempt margin) so scheduled receptions are never interrupted.
+  - **Noise Baseline Calibration**: Scan with a dummy load or disconnected antenna to blacklist internal SDR spurious signals.
+- **Overview Charts & Activity Heatmaps**:
+  - **Detected Spectrum Overview** with Frequency Map and Signal Map (`SNR × Flatness`), linear/log frequency scaling, and per-band category summary filters.
+  - The Signal Detail Inspector displays a **Captured Spectrogram (±50 kHz)** and a **Day × Hour Detection Heatmap** for each detected frequency.
+- **Regional Band Plans & Batch AI Analysis**:
+  - Matches detected frequencies against regional band plans (Japan MIC, US FCC, Europe CEPT, Asia-Pacific ITU-R3, or auto-selected from observer coordinates).
+  - Run **Batch AI Analysis** (with rate-limit retry and adaptive pacing) to classify signals into **Known Service**, **Unknown / Investigate**, or **Noise / Spurious**, with manual status overrides, sortable table headers, a selected-items filter, one-click "Monitor in SDR", and re-observation queueing.
+
+### 6. Satellite Image Gallery (Image Gallery)
 ![Image Gallery](images/screen_gallery_en.png)
 
 - **Decoded Pass History & Filters**:
@@ -173,7 +187,7 @@ twnoaa features a streamlined tabbed layout for tracking, receiving, and analyzi
   - Re-demodulate and re-decode historical raw signals offline via "Decode from Raw IQ File" or "Decode from WAV File (Test)".
   - One-click **"Analyze with AI"** sends the satellite image, FM voice audio, or APRS packet log along with pass telemetry directly to multimodal LLMs.
 
-### 6. AI Analysis (AI Analysis)
+### 7. AI Analysis (AI Analysis)
 ![AI Analysis](images/screen_ai_en.png)
 
 - **Multi-LLM Analysis Engine**:
@@ -185,7 +199,7 @@ twnoaa features a streamlined tabbed layout for tracking, receiving, and analyzi
     - **Image / Voice / APRS Analysis**: Visible/IR cloud top temperatures, synoptic weather fronts, and cyclonic vortices for imagery; speech summaries for FM voice; or station/telemetry analysis for APRS passes.
   - "Copy Report" button copies the formatted markdown report directly to your clipboard with one click.
 
-### 7. Settings
+### 8. Settings
 ![Settings](images/screen_settings_en.png)
 
 - **Modern 2×2 Grid Layout**:
@@ -198,6 +212,7 @@ twnoaa features a streamlined tabbed layout for tracking, receiving, and analyzi
   - **ISS Pass Mode**: Choose auto-record preference when the ISS passes overhead (APRS, SSTV, or Voice).
   - **Bias-T (4.5V Coaxial Power)**: Supplies 4.5V DC power via antenna coaxial cable to power active LNAs like Nooelec SAWbird+ (RTL-SDR Blog V3/V4).
   - **Auto Record Duration & Gain Settings**: Configure pass duration in seconds, manual gain, or Auto Tuner Gain (AGC).
+  - **Auto-Scan During Idle Time**: Enable idle-time wideband scanning and configure Scan Start/End (Hz), SNR Threshold (dB), AOS Preempt margin (min), and Band Plan Region (Auto, MIC, FCC, CEPT, ITU-R3).
   - **Save Raw IQ Stream Data (`.iq`) & Storage**: Real-time display of total saved raw signal storage space and file count, with a "Delete All Raw IQ Data" button for easy maintenance.
 - **LLM Provider Settings**:
   - Configure **Google Gemini** (API key & model name), **OpenRouter** (API key & free/multi-model name), **OpenAI / OpenAI-Compatible** (API key, optional Base URL & model name for Groq, LM Studio, etc.), **Anthropic Claude**, or local **Ollama**, along with custom prompts.
@@ -258,7 +273,7 @@ When a satellite pass is completed and the image is decoded, the metadata (Satel
 
 Visit the [Releases](https://github.com/twsnmp/twnoaa/releases) page to get binaries for your operating system:
 
-- **macOS (Apple Silicon)**: Download `twnoaa-v0.3.0-darwin-arm64.pkg` and run the signed installer (notarized by Apple; bundles `librtlsdr` and `libusb` dynamic libraries so no separate installation is required).
+- **macOS (Apple Silicon)**: Download `twnoaa-v0.4.0-darwin-arm64.pkg` and run the signed installer (notarized by Apple; bundles `librtlsdr` and `libusb` dynamic libraries so no separate installation is required).
 - **Windows (x64)**: Download `twnoaa-windows-amd64.zip`, extract to any directory, and run `twnoaa.exe` (includes required `rtlsdr.dll`).
 - **Linux (x64)**: Download `twnoaa-linux-amd64.tar.gz`, extract and run (requires `librtlsdr0`, `libwebkit2gtk-4.1-0`).
 
