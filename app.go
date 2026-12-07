@@ -623,7 +623,7 @@ func (a *App) StartRecordingAndDecode(satName string, freq int, durationSec int,
 			aprsDec = decoder.NewAPRSDecoder(20800)
 		}
 
-		// Raw IQ file stream writer (always enabled for METEOR-M LRPT digital satellites or when SaveRawIQ is checked)
+		// Raw IQ file stream writer (when SaveRawIQ is enabled, or temporarily for METEOR-M LRPT decoding)
 		saveRaw := cfg.SaveRawIQ || isLRPTSat
 		baseName := fmt.Sprintf("%s_%s", satName, time.Now().Format("20060102_150405"))
 		rawIQDir := cfg.DataDir + "/raw_iq"
@@ -778,6 +778,7 @@ func (a *App) StartRecordingAndDecode(satName string, freq int, durationSec int,
 			res, err = decoder.DecodeSSTV(pcmSamples, 20800, cfg.DataDir+"/images", baseName)
 		} else if isLRPTSat && rawIQPath != "" {
 			res, err = decoder.DecodeLRPT(rawIQPath, cfg.SampleRate, cfg.DataDir+"/images", baseName)
+			rawIQPath = finalizeLRPTRawIQ(rawIQPath, cfg.SaveRawIQ)
 		} else {
 			res, err = decoder.DecodeAPT(pcmSamples, 20800, cfg.DataDir+"/images", baseName)
 		}
@@ -863,6 +864,20 @@ func (a *App) StartRecordingAndDecode(satName string, freq int, durationSec int,
 	}()
 
 	return nil
+}
+
+// finalizeLRPTRawIQ removes the temporary LRPT raw IQ file when SaveRawIQ is disabled
+// and returns the final rawIQPath to store on the pass record.
+func finalizeLRPTRawIQ(rawIQPath string, saveRawIQ bool) string {
+	if rawIQPath == "" || saveRawIQ {
+		return rawIQPath
+	}
+	if err := os.Remove(rawIQPath); err != nil && !os.IsNotExist(err) {
+		logger.Warnf("RECORDING", "Failed to remove temporary LRPT raw IQ file %s: %v", rawIQPath, err)
+	} else if err == nil {
+		logger.Infof("RECORDING", "Removed temporary LRPT raw IQ file (save_raw_iq=false): %s", rawIQPath)
+	}
+	return ""
 }
 
 func (a *App) getSatMaxElevationInfo(satName string, cfg datastore.Config, recStartTime time.Time) (float64, float64) {

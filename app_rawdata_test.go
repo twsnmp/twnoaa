@@ -228,3 +228,34 @@ func TestDeletePassesRawIQ(t *testing.T) {
 		t.Errorf("f2 still exists")
 	}
 }
+
+func TestFinalizeLRPTRawIQ(t *testing.T) {
+	tempDir := t.TempDir()
+	iqKeep := filepath.Join(tempDir, "meteor_keep_raw.iq")
+	iqDrop := filepath.Join(tempDir, "meteor_drop_raw.iq")
+
+	if err := os.WriteFile(iqKeep, []byte("iq-keep"), 0644); err != nil {
+		t.Fatalf("Failed to write iqKeep: %v", err)
+	}
+	if err := os.WriteFile(iqDrop, []byte("iq-drop"), 0644); err != nil {
+		t.Fatalf("Failed to write iqDrop: %v", err)
+	}
+
+	if got := finalizeLRPTRawIQ(iqKeep, true); got != iqKeep {
+		t.Errorf("Expected %q when saveRawIQ=true, got %q", iqKeep, got)
+	}
+	if _, err := os.Stat(iqKeep); err != nil {
+		t.Errorf("Expected %q to still exist when saveRawIQ=true: %v", iqKeep, err)
+	}
+
+	if got := finalizeLRPTRawIQ(iqDrop, false); got != "" {
+		t.Errorf("Expected empty path when saveRawIQ=false, got %q", got)
+	}
+	if _, err := os.Stat(iqDrop); !os.IsNotExist(err) {
+		t.Errorf("Expected %q to be deleted when saveRawIQ=false", iqDrop)
+	}
+
+	if got := finalizeLRPTRawIQ("", false); got != "" {
+		t.Errorf("Expected empty path for empty input, got %q", got)
+	}
+}
