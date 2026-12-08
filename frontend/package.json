@@ -23,5 +23,8 @@
     "echarts": "^6.1.0",
     "echarts-gl": "^2.1.0",
     "marked": "^18.1.2"
+  },
+  "overrides": {
+    "postcss-selector-parser": "^6.1.5"
   }
 }
