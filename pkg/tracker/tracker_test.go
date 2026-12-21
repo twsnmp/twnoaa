@@ -1,9 +1,18 @@
 package tracker
 
 import (
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
+
+type mockRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 func TestParseTLE(t *testing.T) {
 	line1 := "1 25338U 98030A   26227.87321262  .00000085  00000+0  65761-4 0  9993"
@@ -54,5 +63,78 @@ func TestFetchAndCalculateUpcomingPasses(t *testing.T) {
 	for i, p := range passes {
 		t.Logf("Pass #%d: %s | AOS: %s | LOS: %s | MaxElev: %.1f° | Azimuth: %.1f°",
 			i+1, p.SatName, p.AOS.Format("2006-01-02 15:04:05"), p.LOS.Format("15:04:05"), p.MaxElev, p.MaxElevAz)
+	}
+}
+
+func TestFetchTLEsPartialAndFullStatus(t *testing.T) {
+	makeResp := func(status int, body string) *http.Response {
+		return &http.Response{
+			StatusCode: status,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     make(http.Header),
+		}
+	}
+
+	client := &http.Client{
+		Transport: mockRoundTripper(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/weather":
+				return makeResp(http.StatusOK, strings.Join([]string{
+					"METEOR-M2 3",
+					FallbackTLEs["57166_1"],
+					FallbackTLEs["57166_2"],
+					"METEOR-M2 4",
+					FallbackTLEs["59051_1"],
+					FallbackTLEs["59051_2"],
+				}, "\n")), nil
+			case "/amateur":
+				return makeResp(http.StatusOK, strings.Join([]string{
+					"SONATE-2",
+					FallbackTLEs["59112_1"],
+					FallbackTLEs["59112_2"],
+				}, "\n")), nil
+			case "/stations":
+				return makeResp(http.StatusOK, strings.Join([]string{
+					"ISS (ZARYA)",
+					FallbackTLEs["25544_1"],
+					FallbackTLEs["25544_2"],
+				}, "\n")), nil
+			case "/fail":
+				return makeResp(http.StatusInternalServerError, "boom"), nil
+			default:
+				return makeResp(http.StatusNotFound, "not found"), nil
+			}
+		}),
+	}
+
+	tr := &Tracker{tleMap: make(map[string]string)}
+	for k, v := range FallbackTLEs {
+		tr.tleMap[k] = v
+	}
+
+	// Initially stale because nothing fetched online yet.
+	st := tr.GetTLEStatus()
+	if !st.Stale || st.UsingOnline {
+		t.Fatalf("Expected initial status stale & offline, got %+v", st)
+	}
+
+	// Partial failure: stations only should return an error and stay stale.
+	err := tr.fetchTLEsFromURLs([]string{"https://example.test/fail", "https://example.test/stations"}, client)
+	if err == nil {
+		t.Fatalf("Expected error on partial TLE update")
+	}
+	st = tr.GetTLEStatus()
+	if !st.Stale || !st.UsingOnline || st.UpdatedSats != 1 {
+		t.Fatalf("Expected partial online stale status (1 updated), got %+v", st)
+	}
+
+	// Full success should clear error and mark fresh.
+	err = tr.fetchTLEsFromURLs([]string{"https://example.test/weather", "https://example.test/amateur", "https://example.test/stations"}, client)
+	if err != nil {
+		t.Fatalf("Expected full TLE update to succeed, got %v", err)
+	}
+	st = tr.GetTLEStatus()
+	if st.Stale || !st.UsingOnline || st.UpdatedSats != st.TotalSats || st.LastError != "" {
+		t.Fatalf("Expected fresh full TLE status, got %+v", st)
 	}
 }

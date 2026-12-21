@@ -62,6 +62,7 @@
   let isLoading = $state(false)
   let autoRecordEnabled = $state(false)
   let autoRecordBanner = $state('')
+  let tleStatus = $state(null)
   let timer
   let bannerTimer
   let pollCount = 0
@@ -86,6 +87,9 @@
         }
         satStates = await window.go.main.App.GetSatelliteStates()
         upcomingPasses = await window.go.main.App.GetUpcomingPasses(24)
+        if (window.go.main.App.GetTLEStatus) {
+          tleStatus = await window.go.main.App.GetTLEStatus()
+        }
       } catch (err) {
         console.error("Failed to load satellite states:", err)
       }
@@ -148,6 +152,11 @@
       window.runtime.EventsOn('decode_error', (errMsg) => {
         showBanner(`${i18n.t('tracker.autoRecordFailed')}: ${errMsg}`, 5000)
       })
+
+      window.runtime.EventsOn('tle_updated', (st) => {
+        tleStatus = st
+        loadData()
+      })
     }
   })
 
@@ -173,14 +182,31 @@
       <p class="text-xs text-slate-400 mt-0.5">METEOR-M2 3/4 (137.900 MHz LRPT){#if issModeLabel} • {issModeLabel}{/if} • SONATE-2 (145.880 MHz SSTV) • NOAA 15/18/19 (停波済)</p>
     </div>
 
-    <button
-      onclick={refreshTLEs}
-      disabled={isLoading}
-      class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs font-semibold text-slate-200 flex items-center gap-2 transition-all disabled:opacity-50"
-    >
-      <RefreshCw class="w-3.5 h-3.5 text-cyan-400 {isLoading ? 'animate-spin' : ''}" />
-      {i18n.t('tracker.refresh')}
-    </button>
+    <div class="flex items-center gap-2.5 flex-shrink-0">
+      {#if tleStatus}
+        <span
+          class="text-[11px] font-medium px-2.5 py-1 rounded-lg border flex items-center gap-1.5 {tleStatus.stale ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' : 'bg-slate-800/80 text-slate-300 border-slate-700'}"
+          title={tleStatus.last_error || ''}
+        >
+          {#if !tleStatus.using_online}
+            {i18n.t('tracker.tleOffline')}
+          {:else if tleStatus.stale}
+            {i18n.t('tracker.tleStale')} ({tleStatus.updated_sats}/{tleStatus.total_sats})
+          {:else}
+            {i18n.t('tracker.tleUpdated')}: {formatTime(tleStatus.last_fetch)}
+          {/if}
+        </span>
+      {/if}
+
+      <button
+        onclick={refreshTLEs}
+        disabled={isLoading}
+        class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs font-semibold text-slate-200 flex items-center gap-2 transition-all disabled:opacity-50"
+      >
+        <RefreshCw class="w-3.5 h-3.5 text-cyan-400 {isLoading ? 'animate-spin' : ''}" />
+        {i18n.t('tracker.refresh')}
+      </button>
+    </div>
   </div>
 
   {#if autoRecordBanner}

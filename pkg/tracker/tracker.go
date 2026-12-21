@@ -89,10 +89,23 @@ type IPLocation struct {
 	City string  `json:"city"`
 }
 
+type TLEStatus struct {
+	LastFetch   time.Time `json:"last_fetch"`
+	UsingOnline bool      `json:"using_online"`
+	Stale       bool      `json:"stale"`
+	UpdatedSats int       `json:"updated_sats"`
+	TotalSats   int       `json:"total_sats"`
+	LastError   string    `json:"last_error,omitempty"`
+}
+
+const TLEStaleThreshold = 24 * time.Hour
+
 type Tracker struct {
-	mu           sync.RWMutex
-	tleMap       map[string]string
-	lastTLEFetch time.Time
+	mu            sync.RWMutex
+	tleMap        map[string]string
+	lastTLEFetch  time.Time
+	lastTLEError  string
+	tleUpdatedSet map[string]bool
 }
 
 func NewTracker() *Tracker {
@@ -122,35 +135,89 @@ func GetIPLocation() (*IPLocation, error) {
 	return &loc, nil
 }
 
+func countOperationalNORADs() int {
+	seen := make(map[string]bool)
+	for _, sat := range TargetSatellites {
+		if sat.Operational {
+			seen[sat.NORADID] = true
+		}
+	}
+	return len(seen)
+}
+
+func (t *Tracker) GetTLEStatus() TLEStatus {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	total := countOperationalNORADs()
+	updated := len(t.tleUpdatedSet)
+	usingOnline := !t.lastTLEFetch.IsZero() && updated > 0
+	stale := !usingOnline || time.Since(t.lastTLEFetch) > TLEStaleThreshold || updated < total
+
+	return TLEStatus{
+		LastFetch:   t.lastTLEFetch,
+		UsingOnline: usingOnline,
+		Stale:       stale,
+		UpdatedSats: updated,
+		TotalSats:   total,
+		LastError:   t.lastTLEError,
+	}
+}
+
 func (t *Tracker) FetchTLEs() error {
 	urls := []string{
 		"https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=TLE",
 		"https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=TLE",
 		"https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=TLE",
 	}
+	return t.fetchTLEsFromURLs(urls, nil)
+}
 
-	client := &http.Client{Timeout: 5 * time.Second}
+func (t *Tracker) fetchTLEsFromURLs(urls []string, client *http.Client) error {
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
 	var allLines []string
+	var fetchErrors []string
 
 	for _, u := range urls {
 		resp, err := client.Get(u)
-		if err == nil && resp.StatusCode == 200 {
-			b, _ := io.ReadAll(resp.Body)
+		if err != nil {
+			fetchErrors = append(fetchErrors, fmt.Sprintf("%s: %v", u, err))
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
-			if len(b) > 0 {
-				allLines = append(allLines, strings.Split(strings.TrimSpace(string(b)), "\n")...)
-			}
-		} else if resp != nil {
-			resp.Body.Close()
+			fetchErrors = append(fetchErrors, fmt.Sprintf("%s: HTTP %d", u, resp.StatusCode))
+			continue
+		}
+		b, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			fetchErrors = append(fetchErrors, fmt.Sprintf("%s: %v", u, readErr))
+			continue
+		}
+		if len(b) > 0 {
+			allLines = append(allLines, strings.Split(strings.TrimSpace(string(b)), "\n")...)
+		} else {
+			fetchErrors = append(fetchErrors, fmt.Sprintf("%s: empty response", u))
 		}
 	}
 
 	if len(allLines) == 0 {
-		return fmt.Errorf("using offline fallback TLEs")
+		errMsg := "using offline fallback TLEs"
+		if len(fetchErrors) > 0 {
+			errMsg = fmt.Sprintf("using offline fallback TLEs (%s)", strings.Join(fetchErrors, "; "))
+		}
+		t.mu.Lock()
+		t.lastTLEError = errMsg
+		t.mu.Unlock()
+		return fmt.Errorf("%s", errMsg)
 	}
 
 	lines := allLines
 	newMap := make(map[string]string)
+	updatedNORADs := make(map[string]bool)
 
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
@@ -162,19 +229,61 @@ func (t *Tracker) FetchTLEs() error {
 					if sat.NORADID == noradID {
 						newMap[noradID+"_1"] = strings.TrimSpace(lines[i-1])
 						newMap[noradID+"_2"] = line
+						if sat.Operational {
+							updatedNORADs[noradID] = true
+						}
 					}
 				}
 			}
 		}
 	}
 
-	if len(newMap) > 0 {
+	if len(newMap) == 0 {
+		errMsg := "no matching satellites found in TLE response"
 		t.mu.Lock()
-		for k, v := range newMap {
-			t.tleMap[k] = v
-		}
-		t.lastTLEFetch = time.Now()
+		t.lastTLEError = errMsg
 		t.mu.Unlock()
+		return fmt.Errorf("%s", errMsg)
+	}
+
+	totalOperational := countOperationalNORADs()
+	var missing []string
+	seenMissing := make(map[string]bool)
+	for _, sat := range TargetSatellites {
+		if sat.Operational && !updatedNORADs[sat.NORADID] && !seenMissing[sat.NORADID] {
+			seenMissing[sat.NORADID] = true
+			missing = append(missing, sat.Name)
+		}
+	}
+
+	var partialErr string
+	if len(fetchErrors) > 0 || len(missing) > 0 {
+		var parts []string
+		if len(fetchErrors) > 0 {
+			parts = append(parts, fmt.Sprintf("failed sources: %s", strings.Join(fetchErrors, "; ")))
+		}
+		if len(missing) > 0 {
+			parts = append(parts, fmt.Sprintf("missing: %s", strings.Join(missing, ", ")))
+		}
+		partialErr = fmt.Sprintf("partial TLE update (%d/%d operational sats): %s", len(updatedNORADs), totalOperational, strings.Join(parts, " | "))
+	}
+
+	t.mu.Lock()
+	for k, v := range newMap {
+		t.tleMap[k] = v
+	}
+	if t.tleUpdatedSet == nil {
+		t.tleUpdatedSet = make(map[string]bool)
+	}
+	for id := range updatedNORADs {
+		t.tleUpdatedSet[id] = true
+	}
+	t.lastTLEFetch = time.Now()
+	t.lastTLEError = partialErr
+	t.mu.Unlock()
+
+	if partialErr != "" {
+		return fmt.Errorf("%s", partialErr)
 	}
 	return nil
 }

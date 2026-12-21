@@ -194,20 +194,50 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	logger.Infof("APP", "twnoaa application started (%s)", a.version)
 
-	// Pre-fetch TLEs
-	go func() {
-		err := a.tracker.FetchTLEs()
-		if err != nil {
-			logger.Warnf("TRACKER", "TLE fetch note: %v", err)
-		} else {
-			logger.Infof("TRACKER", "Satellite TLE data updated successfully")
-		}
-	}()
+	// Start periodic TLE fetch/retry scheduler
+	go a.startTLERefreshScheduler()
 
 	// Start Auto-recording scheduler loop
 	go a.startAutoRecordScheduler()
 	// Start Idle Spectrum Scanner scheduler loop
 	go a.startIdleScannerScheduler()
+}
+
+func (a *App) startTLERefreshScheduler() {
+	retryDelays := []time.Duration{1 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+	const refreshInterval = 6 * time.Hour
+
+	attempt := 0
+	for {
+		err := a.tracker.FetchTLEs()
+		st := a.tracker.GetTLEStatus()
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "tle_updated", st)
+		}
+
+		var wait time.Duration
+		if err != nil {
+			logger.Warnf("TRACKER", "TLE fetch note: %v", err)
+			if attempt < len(retryDelays) {
+				wait = retryDelays[attempt]
+				attempt++
+			} else {
+				wait = refreshInterval
+			}
+		} else {
+			logger.Infof("TRACKER", "Satellite TLE data updated successfully (%d/%d operational sats)", st.UpdatedSats, st.TotalSats)
+			attempt = 0
+			wait = refreshInterval
+		}
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-a.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 func (a *App) shutdown(ctx context.Context) {
@@ -400,11 +430,21 @@ func (a *App) GetUpcomingPasses(hours int) ([]*tracker.PassDetail, error) {
 	return filtered, nil
 }
 
+func (a *App) GetTLEStatus() tracker.TLEStatus {
+	return a.tracker.GetTLEStatus()
+}
+
 func (a *App) RefreshTLEs() string {
 	err := a.tracker.FetchTLEs()
+	st := a.tracker.GetTLEStatus()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "tle_updated", st)
+	}
 	if err != nil {
+		logger.Warnf("TRACKER", "Manual TLE refresh note: %v", err)
 		return fmt.Sprintf("TLE refresh note: %v", err)
 	}
+	logger.Infof("TRACKER", "Manual TLE refresh succeeded (%d/%d operational sats)", st.UpdatedSats, st.TotalSats)
 	return "TLE updated successfully"
 }
 
