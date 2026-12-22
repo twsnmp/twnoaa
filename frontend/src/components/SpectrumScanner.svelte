@@ -58,6 +58,23 @@
     failed: 0
   })
   let actionMsg = $state('')
+  let actionTone = $state('info') // info | warn | error
+  let actionMsgTimer = null
+
+  function setActionMsg(msg, tone = 'info', autoClearMs = 8000) {
+    if (actionMsgTimer) {
+      clearTimeout(actionMsgTimer)
+      actionMsgTimer = null
+    }
+    actionMsg = msg || ''
+    actionTone = tone
+    if (actionMsg && autoClearMs > 0) {
+      actionMsgTimer = setTimeout(() => {
+        actionMsg = ''
+        actionMsgTimer = null
+      }, autoClearMs)
+    }
+  }
 
   const categorySummary = $derived.by(() => {
     const map = new Map()
@@ -168,6 +185,11 @@
       window.runtime.EventsOn('decoder_status', (st) => {
         if (st) decoderStatus = st
       })
+      window.runtime.EventsOn('auto_record_ended', () => {
+        if (actionTone === 'warn') {
+          setActionMsg('')
+        }
+      })
       window.runtime.EventsOn('scan_signal', (sig) => {
         if (!sig) return
         const idx = signals.findIndex((x) => x.id === sig.id)
@@ -229,8 +251,14 @@
   })
 
   onDestroy(() => {
+    if (actionMsgTimer) {
+      clearTimeout(actionMsgTimer)
+      actionMsgTimer = null
+    }
     if (window.runtime?.EventsOff) {
       window.runtime.EventsOff('scan_status')
+      window.runtime.EventsOff('decoder_status')
+      window.runtime.EventsOff('auto_record_ended')
       window.runtime.EventsOff('scan_signal')
       window.runtime.EventsOff('scan_ai_progress')
     }
@@ -404,6 +432,24 @@
     })
   }
 
+  function formatPreemptReason(reason) {
+    if (!reason) return ''
+    if (i18n.currentLocale === 'ja') {
+      if (reason === 'Upcoming satellite pass') return 'まもなく衛星パス開始'
+      if (reason === 'Satellite recording started') return '衛星録画を実行中'
+    }
+    return reason
+  }
+
+  function formatDecoderMessage(st) {
+    const msg = st?.last_message || ''
+    if (st?.state === 'preempted' && i18n.currentLocale === 'ja') {
+      const m = msg.match(/^Paused for (.+?) \(auto-resume queued\)$/)
+      if (m) return `${m[1]} のため一時停止中（終了後に自動再開）`
+    }
+    return msg
+  }
+
   const isRunning = $derived(
     status.state === 'scanning' || status.state === 'capturing' || status.state === 'calibrating'
   )
@@ -419,13 +465,13 @@
       <div class="min-w-0">
         <div class="flex items-center gap-2 flex-wrap">
           <h2 class="text-sm font-bold text-slate-100">{i18n.t('scanner.title')}</h2>
-          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border
-            {status.state === 'scanning' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
-             status.state === 'capturing' ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' :
-             status.state === 'calibrating' ? 'bg-purple-500/20 text-purple-300 border-purple-500/40' :
-             status.state === 'preempted' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
-             'bg-slate-800 text-slate-400 border-slate-700'}">
-            {status.state}
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider border
+            {status.state === 'scanning' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 uppercase' :
+             status.state === 'capturing' ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 uppercase' :
+             status.state === 'calibrating' ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 uppercase' :
+             status.state === 'preempted' ? 'bg-amber-500/15 text-amber-300 border-amber-500/35' :
+             'bg-slate-800 text-slate-400 border-slate-700 uppercase'}">
+            {status.state === 'preempted' ? i18n.t('scanner.statePreempted') : status.state}
           </span>
           <span class="text-[11px] font-mono text-slate-400">
             {i18n.t('scanner.baselineCount', { count: status.baseline_count || 0 })}
@@ -438,7 +484,7 @@
             {i18n.t('scanner.subtitle')}
           {/if}
           {#if status.state === 'preempted' && status.preempt_reason}
-            <span class="text-rose-300 ml-2">({status.preempt_reason})</span>
+            <span class="text-amber-300/90 ml-2">({formatPreemptReason(status.preempt_reason)})</span>
           {/if}
         </div>
         {#if isRunning}
@@ -540,20 +586,23 @@
       </div>
     </div>
   {:else if actionMsg}
-    <div class="bg-slate-900/70 border border-slate-800 rounded-xl px-4 py-1.5 flex items-center justify-between text-xs text-slate-300 shrink-0">
+    <div class="border rounded-xl px-4 py-1.5 flex items-center justify-between text-xs shrink-0
+      {actionTone === 'warn' ? 'bg-amber-950/40 border-amber-500/40 text-amber-200' :
+       actionTone === 'error' ? 'bg-rose-950/40 border-rose-500/40 text-rose-200' :
+       'bg-slate-900/70 border-slate-800 text-slate-300'}">
       <span>{actionMsg}</span>
-      <button onclick={() => actionMsg = ''} class="text-slate-500 hover:text-slate-300 cursor-pointer">×</button>
+      <button onclick={() => setActionMsg('')} class="opacity-70 hover:opacity-100 cursor-pointer">×</button>
     </div>
   {/if}
 
   <!-- Active Decoder Status Banner (visible on ALL sub-tabs) -->
   {#if decoderStatus?.state === 'decoding' || decoderStatus?.state === 'probing' || decoderStatus?.state === 'preempted'}
-    <div class="bg-slate-900/90 border {decoderStatus.state === 'preempted' ? 'border-rose-500/40' : 'border-emerald-500/40'} rounded-xl px-4 py-2 flex items-center justify-between gap-3 shrink-0">
+    <div class="bg-slate-900/90 border {decoderStatus.state === 'preempted' ? 'border-amber-500/35' : 'border-emerald-500/40'} rounded-xl px-4 py-2 flex items-center justify-between gap-3 shrink-0">
       <div class="flex items-center gap-2.5 min-w-0">
-        <Activity class="w-4 h-4 {decoderStatus.state === 'preempted' ? 'text-rose-400' : 'text-emerald-400 animate-pulse'} shrink-0" />
+        <Activity class="w-4 h-4 {decoderStatus.state === 'preempted' ? 'text-amber-400' : 'text-emerald-400 animate-pulse'} shrink-0" />
         <div class="text-xs min-w-0 truncate">
-          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase mr-1.5 {decoderStatus.state === 'preempted' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}">
-            {decoderStatus.state}
+          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold mr-1.5 {decoderStatus.state === 'preempted' ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/20 text-emerald-300 uppercase'}">
+            {decoderStatus.state === 'preempted' ? i18n.t('scanner.statePreempted') : decoderStatus.state}
           </span>
           <span class="font-bold text-slate-100">{decoderStatus.decoder_name || decoderStatus.decoder_id}</span>
           {#if decoderStatus.freq_hz}
@@ -562,7 +611,7 @@
           {#if decoderStatus.sample_rate_hz}
             <span class="text-[10px] font-mono text-slate-400 ml-1.5">({(decoderStatus.sample_rate_hz / 1e6).toFixed(2)} MSPS)</span>
           {/if}
-          <span class="ml-2 text-slate-300">{decoderStatus.last_message}</span>
+          <span class="ml-2 text-slate-300">{formatDecoderMessage(decoderStatus)}</span>
         </div>
       </div>
       {#if decoderStatus.state === 'decoding' || decoderStatus.state === 'probing'}
@@ -604,7 +653,7 @@
       <DecodableSignalsPanel
         {signals}
         {decoderStatus}
-        onAction={(msg) => actionMsg = msg}
+        onAction={(msg, tone = 'info') => setActionMsg(msg, tone)}
         onOpenDataTab={() => subTab = 'decoded'}
       />
     </div>

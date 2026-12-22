@@ -79,9 +79,14 @@
       const res = await window.go.main.App.ProbeSignalDecoder(decoderID, freqHz, 4)
       if (res?.ok) {
         const pct = Math.round((res.confidence || 0) * 100)
-        onAction(`${(freqHz / 1e6).toFixed(3)} MHz: ${res.status} (${pct}%)`)
+        onAction(`${(freqHz / 1e6).toFixed(3)} MHz: ${res.status} (${pct}%)`, 'info')
       } else {
-        onAction(res?.error || 'Probe failed')
+        const err = res?.error || 'Probe failed'
+        if (err.toLowerCase().includes('satellite recording')) {
+          onAction(i18n.t('scanner.decoderDeferredRecording'), 'warn')
+        } else {
+          onAction(err, 'error')
+        }
       }
     } finally {
       probingKey = ''
@@ -91,7 +96,15 @@
   async function startDecode(decoderID, freqHz) {
     if (!window.go?.main?.App?.StartDecoderCapture) return
     const msg = await window.go.main.App.StartDecoderCapture(decoderID, freqHz)
-    onAction(msg)
+    if (typeof msg === 'string' && msg.startsWith('Failed to start decoder:')) {
+      if (msg.toLowerCase().includes('satellite recording')) {
+        onAction(i18n.t('scanner.decoderDeferredRecording'), 'warn')
+      } else {
+        onAction(msg, 'error')
+      }
+      return
+    }
+    onAction(msg, 'info')
     onOpenDataTab()
   }
 
