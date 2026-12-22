@@ -22,6 +22,7 @@
     "dompurify": "^3.4.17",
     "echarts": "^6.1.0",
     "echarts-gl": "^2.1.0",
+    "maplibre-gl": "^6.23.1",
     "marked": "^18.1.2"
   },
   "overrides": {

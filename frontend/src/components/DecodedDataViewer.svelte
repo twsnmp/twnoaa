@@ -1,21 +1,39 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
-  import * as echarts from 'echarts'
-  import { Download, Trash2, MapPin, RefreshCw } from '@lucide/svelte'
+  import { Download, Trash2, MapPin, RefreshCw, Clock } from '@lucide/svelte'
   import { i18n } from '../i18n.svelte.js'
+  import RadioMap from './RadioMap.svelte'
+  import { aggregateGeoEntities, getEntityKey } from '../utils/radioGeo.js'
 
   let records = $state([])
   let filterDecoder = $state('all')
+  let timeWindow = $state('all') // '5m' | '15m' | '1h' | 'all'
   let selectedRec = $state(null)
-  let chartEl = $state(null)
-  let chart = null
+  let selectedEntityKey = $state(null)
   let observer = $state({ lat: 36.028, lon: 139.533 })
+
+  const TIME_WINDOWS = [
+    ['5m', '5m', 5 * 60 * 1000],
+    ['15m', '15m', 15 * 60 * 1000],
+    ['1h', '1h', 60 * 60 * 1000],
+    ['all', 'All', 0]
+  ]
+
+  const timeWindowMs = $derived(
+    TIME_WINDOWS.find(([id]) => id === timeWindow)?.[2] ?? 0
+  )
 
   const filteredRecords = $derived(
     filterDecoder === 'all' ? records : records.filter((r) => r.decoder_id === filterDecoder)
   )
 
-  const geoRecords = $derived(filteredRecords.filter((r) => r.has_loc && typeof r.lat === 'number' && typeof r.lon === 'number'))
+  const geoEntities = $derived(
+    aggregateGeoEntities(filteredRecords, observer, timeWindowMs)
+  )
+
+  const geoPointCount = $derived(
+    geoEntities.reduce((acc, e) => acc + e.count, 0)
+  )
 
   async function loadAll() {
     if (!window.go?.main?.App) return
@@ -28,85 +46,21 @@
       if (cfg && typeof cfg.observer_lat === 'number' && typeof cfg.observer_lon === 'number') {
         observer = { lat: cfg.observer_lat, lon: cfg.observer_lon }
       }
-      renderChart()
     } catch (err) {
       console.error('Failed to load decoded records:', err)
     }
   }
 
-  function renderChart() {
-    if (!chartEl) return
-    if (!chart) {
-      chart = echarts.init(chartEl)
-    }
-    const pts = geoRecords.map((r) => ({
-      name: r.entity_id || r.decoder_id,
-      value: [r.lon, r.lat, r.altitude_m || 0],
-      decoder: r.decoder_id,
-      summary: r.summary,
-      itemStyle: { color: r.decoder_id === 'adsb' ? '#38bdf8' : '#34d399' }
-    }))
-
-    chart.setOption({
-      backgroundColor: '#020617',
-      tooltip: {
-        trigger: 'item',
-        formatter: (p) => {
-          if (p.seriesName === 'Observer') {
-            return `Observer (${observer.lat.toFixed(4)}, ${observer.lon.toFixed(4)})`
-          }
-          const d = p.data
-          return `<b>${d.name}</b><br/>${d.summary || ''}<br/>${d.value[1].toFixed(4)}, ${d.value[0].toFixed(4)}`
-        }
-      },
-      grid: { left: 48, right: 20, top: 24, bottom: 32 },
-      xAxis: {
-        type: 'value',
-        name: 'Lon',
-        scale: true,
-        nameTextStyle: { color: '#64748b', fontSize: 10 },
-        axisLabel: { color: '#64748b', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#1e293b' } }
-      },
-      yAxis: {
-        type: 'value',
-        name: 'Lat',
-        scale: true,
-        nameTextStyle: { color: '#64748b', fontSize: 10 },
-        axisLabel: { color: '#64748b', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#1e293b' } }
-      },
-      series: [
-        {
-          name: 'Observer',
-          type: 'scatter',
-          symbol: 'diamond',
-          symbolSize: 12,
-          itemStyle: { color: '#f59e0b' },
-          data: [[observer.lon, observer.lat]]
-        },
-        {
-          name: 'Targets',
-          type: 'scatter',
-          symbolSize: 9,
-          label: {
-            show: true,
-            formatter: (p) => p.data.name,
-            position: 'top',
-            color: '#cbd5e1',
-            fontSize: 9
-          },
-          data: pts
-        }
-      ]
-    })
+  function handleSelectRow(rec) {
+    selectedRec = rec
+    selectedEntityKey = rec?.has_loc ? getEntityKey(rec) : null
   }
 
-  $effect(() => {
-    geoRecords.length
-    filterDecoder
-    if (chartEl) renderChart()
-  })
+  function handleSelectEntity(ent) {
+    if (!ent) return
+    selectedEntityKey = ent.key
+    selectedRec = ent.latest
+  }
 
   onMount(async () => {
     await loadAll()
@@ -116,20 +70,12 @@
         records = [rec, ...records].slice(0, 500)
       })
     }
-    window.addEventListener('resize', handleResize)
   })
 
-  function handleResize() {
-    chart?.resize()
-  }
-
   onDestroy(() => {
-    window.removeEventListener('resize', handleResize)
     if (window.runtime?.EventsOff) {
       window.runtime.EventsOff('decoded_record')
     }
-    chart?.dispose()
-    chart = null
   })
 
   async function exportData(format) {
@@ -150,6 +96,7 @@
     const dec = filterDecoder === 'all' ? '' : filterDecoder
     await window.go.main.App.ClearDecodedRecords(dec)
     selectedRec = null
+    selectedEntityKey = null
     await loadAll()
   }
 
@@ -164,17 +111,35 @@
 <div class="flex flex-col gap-3 h-full overflow-hidden">
   <!-- Toolbar -->
   <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-xl px-3 py-2 shrink-0">
-    <div class="flex items-center gap-1.5">
-      {#each [['all', 'All'], ['adsb', 'ADS-B'], ['aprs_terrestrial', 'APRS']] as [id, label]}
-        <button
-          onclick={() => filterDecoder = id}
-          class="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors
-            {filterDecoder === id ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}"
-        >
-          {label}
-        </button>
-      {/each}
-      <span class="text-[11px] font-mono text-slate-400 ml-2">{filteredRecords.length} records</span>
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="flex items-center gap-1">
+        {#each [['all', 'All'], ['adsb', 'ADS-B'], ['aprs_terrestrial', 'APRS']] as [id, label]}
+          <button
+            onclick={() => filterDecoder = id}
+            class="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors
+              {filterDecoder === id ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}"
+          >
+            {label}
+          </button>
+        {/each}
+      </div>
+
+      <div class="flex items-center gap-1 bg-slate-950/70 border border-slate-800 rounded-lg p-0.5">
+        <Clock class="w-3 h-3 text-slate-400 ml-1" />
+        {#each TIME_WINDOWS as [id, label]}
+          <button
+            onclick={() => timeWindow = id}
+            class="px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors
+              {timeWindow === id ? 'bg-slate-700 text-cyan-300' : 'text-slate-400 hover:text-slate-200'}"
+          >
+            {label}
+          </button>
+        {/each}
+      </div>
+
+      <span class="text-[11px] font-mono text-slate-400">
+        {geoEntities.length} entities / {filteredRecords.length} records
+      </span>
     </div>
 
     <div class="flex items-center gap-1.5">
@@ -208,19 +173,36 @@
     </div>
   </div>
 
-  <!-- Split View: Plot + List & JSON Detail -->
+  <!-- Split View: MapLibre Map + List & JSON Detail -->
   <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-0 overflow-hidden">
-    <!-- Left: Observer-centered ECharts plot -->
-    <div class="lg:col-span-5 bg-slate-900/70 border border-slate-800 rounded-xl p-2 flex flex-col min-h-[240px]">
-      <div class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 px-1 pb-1">
-        <MapPin class="w-3.5 h-3.5 text-cyan-400" />
-        {i18n.t('scanner.geoPlotTitle')} ({geoRecords.length})
+    <!-- Left: Observer-centered MapLibre GL RadioMap -->
+    <div class="lg:col-span-6 bg-slate-900/70 border border-slate-800 rounded-xl p-2 flex flex-col min-h-[280px]">
+      <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-300 px-1 pb-1.5">
+        <span class="flex items-center gap-1.5">
+          <MapPin class="w-3.5 h-3.5 text-cyan-400" />
+          {i18n.t('scanner.geoPlotTitle')} ({geoEntities.length} / {geoPointCount})
+        </span>
+        {#if selectedEntityKey}
+          <button
+            onclick={() => { selectedEntityKey = null }}
+            class="text-[10px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+          >
+            {i18n.currentLocale === 'ja' ? '選択解除' : 'Clear'}
+          </button>
+        {/if}
       </div>
-      <div bind:this={chartEl} class="flex-1 w-full min-h-[200px]"></div>
+      <div class="flex-1 w-full min-h-[240px]">
+        <RadioMap
+          entities={geoEntities}
+          {observer}
+          {selectedEntityKey}
+          onSelectEntity={handleSelectEntity}
+        />
+      </div>
     </div>
 
     <!-- Right: Records list & JSON detail -->
-    <div class="lg:col-span-7 flex flex-col gap-2 min-h-0 overflow-hidden">
+    <div class="lg:col-span-6 flex flex-col gap-2 min-h-0 overflow-hidden">
       <div class="flex-1 bg-slate-900/70 border border-slate-800 rounded-xl overflow-auto">
         <table class="w-full text-left border-collapse text-xs">
           <thead class="sticky top-0 bg-slate-900/95 border-b border-slate-800 text-[11px] text-slate-400">
@@ -240,9 +222,11 @@
               </tr>
             {/if}
             {#each filteredRecords as r (r.id)}
+              {@const rowKey = getEntityKey(r)}
+              {@const isActive = selectedRec?.id === r.id || (selectedEntityKey && selectedEntityKey === rowKey)}
               <tr
-                onclick={() => selectedRec = r}
-                class="cursor-pointer transition-colors {selectedRec?.id === r.id ? 'bg-cyan-950/40' : 'hover:bg-slate-800/40'}"
+                onclick={() => handleSelectRow(r)}
+                class="cursor-pointer transition-colors {selectedRec?.id === r.id ? 'bg-cyan-900/45' : isActive ? 'bg-cyan-950/35' : 'hover:bg-slate-800/40'}"
               >
                 <td class="px-2.5 py-1.5 font-mono text-[11px] text-slate-400 whitespace-nowrap">{formatTime(r.timestamp)}</td>
                 <td class="px-2.5 py-1.5">
@@ -250,7 +234,7 @@
                     {r.decoder_id === 'adsb' ? 'ADS-B' : 'APRS'}
                   </span>
                 </td>
-                <td class="px-2.5 py-1.5 font-mono text-slate-200">{r.entity_id || '-'}</td>
+                <td class="px-2.5 py-1.5 font-mono text-slate-200 whitespace-nowrap">{r.payload?.callsign?.trim() || r.entity_id || '-'}</td>
                 <td class="px-2.5 py-1.5 text-slate-300 truncate max-w-xs">{r.summary}</td>
               </tr>
             {/each}
@@ -260,7 +244,7 @@
 
       {#if selectedRec}
         <div class="h-36 bg-slate-950 border border-slate-800 rounded-xl p-2.5 overflow-auto shrink-0">
-          <div class="text-[10px] font-semibold text-slate-400 mb-1">JSON Payload — {selectedRec.entity_id}</div>
+          <div class="text-[10px] font-semibold text-slate-400 mb-1">JSON Payload — {selectedRec.payload?.callsign?.trim() || selectedRec.entity_id}</div>
           <pre class="text-[10px] font-mono text-cyan-200 whitespace-pre-wrap">{JSON.stringify(selectedRec, null, 2)}</pre>
         </div>
       {/if}
