@@ -15,11 +15,11 @@ var assets embed.FS
 
 // version and commit are the application version strings.
 // They are set at build time via ldflags, e.g.:
-//   -ldflags "-X main.version=v0.4.0 -X main.commit=d3f8249"
+//   -ldflags "-X main.version=v0.5.0 -X main.commit=d3f8249"
 // or:
-//   -ldflags "-X main.version=v0.4.0(d3f8249)"
+//   -ldflags "-X main.version=v0.5.0(d3f8249)"
 var (
-	version = "v0.4.0"
+	version = "v0.5.0"
 	commit  = "unknown"
 )
 

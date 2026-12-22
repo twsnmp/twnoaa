@@ -69,7 +69,7 @@ func TestTileProxyCachesAndSetsUserAgent(t *testing.T) {
 }
 
 func TestTileProxyRejectsInvalidMethod(t *testing.T) {
-	proxy := New("v0.4.0")
+	proxy := New("v0.5.0")
 	req := httptest.NewRequest(http.MethodPost, "/api/tiles/osm/0/0/0.png", nil)
 	rec := httptest.NewRecorder()
 	proxy.ServeHTTP(rec, req)

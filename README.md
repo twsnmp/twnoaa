@@ -16,7 +16,7 @@
 
 ## ✨ Key Features
 
-- 🛰️ **Automated Orbit Propagation & Pass Prediction** — Built-in pure Go SGP4 engine fetches live TLEs from CelesTrak to calculate precise visible satellite passes and auto-schedule receptions based on observer coordinates.
+- 🛰️ **Automated Orbit Propagation & Pass Prediction** — Built-in pure Go SGP4 engine periodically fetches live TLEs from CelesTrak (with automatic retry and staleness status badges) to calculate precise visible satellite passes and auto-schedule receptions based on observer coordinates.
 - 📻 **Direct RTL-SDR Control & Real-Time DSP** — Direct hardware control via `librtlsdr`, including Bias-Tee power (4.5V for active LNAs), dynamic gain tuning, automatic open retry with hardware alert notifications, and live high-speed FFT spectrum & waterfall displays.
 - 🧪 **Built-in Simulation Mode** — Full workflow verification (synthetic signal generation, DSP demodulation, APT image synthesis, AI analysis) even without physical SDR hardware connected.
 - 🖼️ **Multi-Protocol Satellite Decoders**
@@ -24,7 +24,8 @@
   - **METEOR-M2 LRPT**: QPSK demodulation, Costas loop carrier recovery, RRC matched filtering, Viterbi & Reed-Solomon error correction for high-resolution multispectral imagery (with resilient timestamp outlier handling & automatic clock fallback).
   - **SSTV**: ISS (International Space Station) and amateur radio space image decoding (Martin, Scottie, and other modes) with NBFM demodulation and no-signal snow-image suppression.
 - 📡 **ISS APRS Packet Telemetry & Real-Time Monitor** — Dual-branch demodulation of 1200 bps AFSK / AX.25 packets with strict header validation from the International Space Station (ARISS), featuring live callsign tracking, Maidenhead Grid Locator resolution, one-click Google Maps / aprs.fi integration, and **AI packet explanation**.
-- 📶 **Idle-Time Wideband Spectrum Scanner & AI Identification** — Automatically sweeps the wideband RF spectrum (24–1766 MHz) between satellite passes (with configurable pre-AOS preemption), detects artificial signals, matches regional band plans (MIC / FCC / CEPT / ITU-R3), captures ±50 kHz spectrograms, and runs batch AI classification with rate-limit retry and adaptive pacing.
+- 📶 **Idle-Time Wideband Spectrum Scanner, 4-Stage Logic Classifier & AI Identification** — Automatically sweeps the wideband RF spectrum (24–1766 MHz) between satellite passes (with configurable pre-AOS preemption), detects artificial signals, matches regional band plans (MIC / FCC / CEPT / ITU-R3), runs a DSP-based 4-stage logic classifier, captures ±50 kHz spectrograms, and runs batch AI classification (including **Unknown-only** LLM filtering).
+- 🧩 **SignalDecoder Plugins & MapLibre GL RadioMap** — Directly probe, receive, and decode **ADS-B (1090 MHz)** and **terrestrial APRS** signals into structured records, visualized live on an observer-centered **MapLibre GL** map backed by a built-in caching **TileProxy** (OpenStreetMap).
 - 🤖 **Unified AI Analysis & Cat Animation** — Passes decoded satellite images, **ISS FM Voice audio**, and **APRS packet logs** to Multimodal LLMs (**Google Gemini**, **OpenRouter**, **OpenAI / OpenAI-Compatible**, **Anthropic**, or local **Ollama**) to produce meteorological insights, voice transcriptions/summaries, and packet analyses, accompanied by a delightful animated cat character during reasoning.
 - 📼 **Raw I/Q Data Recording & Replay** — Capture live raw RF signals to disk and replay them anytime with different filter parameters or decoder algorithms.
 - 💾 **Local-First Persistent Storage** — Embedded bbolt key-value database securely stores all pass records, decoded images, and AI reports completely on your local machine.
@@ -112,7 +113,7 @@ twnoaa features a streamlined tabbed layout for tracking, receiving, and analyzi
   - Displays real-time elevation, azimuth, Doppler frequency shift, and geographic coordinates for tracked satellites (METEOR-M2 3/4, NOAA 15/18/19, ISS, SONATE-2).
   - Status badges indicate active passes ("Auto Pass Scheduler Active").
 - **Upcoming Passes (24 Hours)**:
-  - Fetches live orbital TLE data from CelesTrak (with a manual "Refresh TLEs" button) and computes passes with Acquisition of Signal (AOS), Loss of Signal (LOS), Maximum Elevation (MEL), and duration.
+  - Periodically fetches live orbital TLE data from CelesTrak (with manual "Refresh TLEs", automatic retry, and staleness status badges: updated / stale / offline fallback) and computes passes with Acquisition of Signal (AOS), Loss of Signal (LOS), Maximum Elevation (MEL), and duration.
   - Clicking "Tune Receiver" automatically transfers the target frequency and demodulator settings to the SDR receiver. Passes with MEL > 20° typically provide excellent reception.
 
 ### 2. 3D Globe View (Orbit)
@@ -164,9 +165,18 @@ twnoaa features a streamlined tabbed layout for tracking, receiving, and analyzi
 - **Overview Charts & Activity Heatmaps**:
   - **Detected Spectrum Overview** with Frequency Map and Signal Map (`SNR × Flatness`), linear/log frequency scaling, and per-band category summary filters.
   - The Signal Detail Inspector displays a **Captured Spectrogram (±50 kHz)** and a **Day × Hour Detection Heatmap** for each detected frequency.
-- **Regional Band Plans & Batch AI Analysis**:
+- **Regional Band Plans, 4-Stage Logic Classifier & Batch AI Analysis**:
   - Matches detected frequencies against regional band plans (Japan MIC, US FCC, Europe CEPT, Asia-Pacific ITU-R3, or auto-selected from observer coordinates).
+  - Pre-classifies signals using a DSP-based **4-stage logic classifier** ("Re-classify (Logic)" button with confidence % badges) so you can focus LLM calls with **"LLM: Unknown Only"** to reduce API usage and latency.
   - Run **Batch AI Analysis** (with rate-limit retry and adaptive pacing) to classify signals into **Known Service**, **Unknown / Investigate**, or **Noise / Spurious**, with manual status overrides, sortable table headers, a selected-items filter, one-click "Monitor in SDR", and re-observation queueing.
+- **Decodable Signals (SignalDecoder Plugins) & Decoded Data (RadioMap)**:
+  - The **"Decodable Signals"** tab provides quick-start presets for **ADS-B (1090 MHz)** and **terrestrial APRS**, 3-second signal probing, one-click "Receive & Decode", and idle monitoring registration (automatically yields to priority-1 satellite passes with a softened "Paused (Sat)" amber status).
+
+  ![Decodable Signals](images/screen_scanner_decodable_en.png)
+
+  - The **"Decoded Data"** tab displays structured decoded records alongside an observer-centered **MapLibre GL RadioMap** served through the built-in caching OpenStreetMap **TileProxy**, with "Center on observer" and "Fit all targets" controls (OSM / GSI / Grid layers, Trail / Label / Range Ring toggles, and JSON / CSV export).
+
+  ![Decoded Data & RadioMap](images/screen_scanner_decoded_en.png)
 
 ### 6. Satellite Image Gallery (Image Gallery)
 ![Image Gallery](images/screen_gallery_en.png)
@@ -262,6 +272,8 @@ When a satellite pass is completed and the image is decoded, the metadata (Satel
 | **Database** | [bbolt](https://github.com/etcd-io/bbolt) (Embedded Key-Value Store) |
 | **SDR / DSP** | `github.com/jpoirier/gortlsdr`, Pure-Go DSP (WFM, QPSK, FFT, Envelope Extraction) |
 | **Orbit Engine** | Pure-Go SGP4 propagation model + CelesTrak TLE client |
+| **Maps & Visualization** | [MapLibre GL JS](https://maplibre.org/) + built-in OpenStreetMap TileProxy, ECharts / ECharts GL |
+| **Decoder Plugins** | SignalDecoder (NOAA APT, METEOR-M2 LRPT, SSTV, ISS/Terrestrial APRS, ADS-B) |
 | **AI Integration** | `langchaingo` + Multimodal LLM providers |
 | **Packaging** | macOS PKG (Apple Notarization), Windows ZIP, Linux tar.gz |
 
@@ -273,7 +285,7 @@ When a satellite pass is completed and the image is decoded, the metadata (Satel
 
 Visit the [Releases](https://github.com/twsnmp/twnoaa/releases) page to get binaries for your operating system:
 
-- **macOS (Apple Silicon)**: Download `twnoaa-v0.4.0-darwin-arm64.pkg` and run the signed installer (notarized by Apple; bundles `librtlsdr` and `libusb` dynamic libraries so no separate installation is required).
+- **macOS (Apple Silicon)**: Download `twnoaa-v0.5.0-darwin-arm64.pkg` and run the signed installer (notarized by Apple; bundles `librtlsdr` and `libusb` dynamic libraries so no separate installation is required).
 - **Windows (x64)**: Download `twnoaa-windows-amd64.zip`, extract to any directory, and run `twnoaa.exe` (includes required `rtlsdr.dll`).
 - **Linux (x64)**: Download `twnoaa-linux-amd64.tar.gz`, extract and run (requires `librtlsdr0`, `libwebkit2gtk-4.1-0`).
 
