@@ -55,6 +55,12 @@ type App struct {
 	manualMonitor    bool
 	scanAIMu         sync.Mutex
 	scanAIRunning    bool
+	decoderRegistry  *decoder.Registry
+	decoderMu        sync.Mutex
+	decoderActive    bool
+	decoderStatus    DecoderRunStatus
+	decoderCancel    context.CancelFunc
+	pausedDecoder    *pausedDecoderTarget
 }
 
 func NewApp(version, commit string) *App {
@@ -66,10 +72,12 @@ func NewApp(version, commit string) *App {
 
 	tr := tracker.NewTracker()
 	sd := sdr.NewSDR()
+	decReg := decoder.NewDefaultRegistry()
 	sc := scanner.NewScanner(sd, st, func(freqHz int, cfg datastore.Config) (string, string, string, string) {
 		m := ai.LookupBand(freqHz, cfg.ScanRegion, cfg.ObserverLat, cfg.ObserverLon)
 		return m.AllocationJA, m.AllocationEN, m.Category, m.Region
 	})
+	sc.SetDecoderRegistry(decReg)
 
 	v := resolveAppVersion(version, commit)
 
@@ -107,8 +115,10 @@ func NewApp(version, commit string) *App {
 		store:          st,
 		tracker:        tr,
 		sdrService:     sd,
-		scanner:        sc,
-		recordedPasses: make(map[string]time.Time),
+		scanner:         sc,
+		decoderRegistry: decReg,
+		decoderStatus:   DecoderRunStatus{State: "idle"},
+		recordedPasses:  make(map[string]time.Time),
 		version:        v,
 		recentPackets:  recent,
 	}
@@ -243,6 +253,7 @@ func (a *App) startTLERefreshScheduler() {
 func (a *App) shutdown(ctx context.Context) {
 	logger.Infof("APP", "Application shutting down")
 	a.stopScannerIfRunning("Application shutting down")
+	a.stopDecoderIfRunning("Application shutting down")
 	a.sdrService.StopStream()
 	if a.store != nil {
 		_ = a.store.Close()

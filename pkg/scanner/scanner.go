@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"twnoaa/pkg/datastore"
+	"twnoaa/pkg/decoder"
 	"twnoaa/pkg/dsp"
 	"twnoaa/pkg/logger"
 	"twnoaa/pkg/sdr"
@@ -45,10 +46,18 @@ type Scanner struct {
 	sdr              *sdr.SDR
 	store            *datastore.Store
 	bandLookup       BandLookupFunc
+	decoderRegistry  *decoder.Registry
 	onStatus         func(Status)
 	onSignal         func(*datastore.ScanSignal)
 	checkpointFreqHz int
 	status           Status
+}
+
+// SetDecoderRegistry attaches a SignalDecoder registry for Stage 2 candidate matching and quick-probing.
+func (sc *Scanner) SetDecoderRegistry(reg *decoder.Registry) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.decoderRegistry = reg
 }
 
 // NewScanner creates a new spectrum scanner.
@@ -248,9 +257,14 @@ func (sc *Scanner) RunScan(ctx context.Context, cfg datastore.Config, baselineMo
 					SignalsFound:  signalsFoundThisRun,
 					LastMessage:   fmt.Sprintf("Capturing spectrogram at %.4f MHz (SNR %.1f dB)...", float64(p.FreqHz)/1e6, p.SNR),
 				})
-				if imgPath, err := sc.captureSpectrogram(ctx, sub, sig.FreqHz, sampleRate, cfg.ScanCaptureSec, cfg.DataDir); err == nil && imgPath != "" {
-					sig.SpectrogramPath = imgPath
-					sig.SpectrogramCapturedAt = time.Now()
+				if imgPath, feat, err := sc.captureSpectrogramWithFeatures(ctx, sub, sig.FreqHz, sampleRate, cfg.ScanCaptureSec, cfg.DataDir); err == nil {
+					if imgPath != "" {
+						sig.SpectrogramPath = imgPath
+						sig.SpectrogramCapturedAt = time.Now()
+					}
+					if feat != nil {
+						sc.applyFeaturesAndMatch(sig, cfg, feat)
+					}
 					_ = sc.store.UpsertScanSignal(sig)
 				}
 				// Restore sweep frequency after capture
@@ -301,9 +315,14 @@ func (sc *Scanner) processPendingReobservations(ctx context.Context, sub chan []
 			EndFreqHz:     endFreq,
 			LastMessage:   fmt.Sprintf("Re-observing %.4f MHz...", float64(sig.FreqHz)/1e6),
 		})
-		if imgPath, err := sc.captureSpectrogram(ctx, sub, sig.FreqHz, sampleRate, cfg.ScanCaptureSec, cfg.DataDir); err == nil && imgPath != "" {
-			sig.SpectrogramPath = imgPath
-			sig.SpectrogramCapturedAt = time.Now()
+		if imgPath, feat, err := sc.captureSpectrogramWithFeatures(ctx, sub, sig.FreqHz, sampleRate, cfg.ScanCaptureSec, cfg.DataDir); err == nil {
+			if imgPath != "" {
+				sig.SpectrogramPath = imgPath
+				sig.SpectrogramCapturedAt = time.Now()
+			}
+			if feat != nil {
+				sc.applyFeaturesAndMatch(sig, cfg, feat)
+			}
 		}
 		sig.PendingReobserve = false
 		_ = sc.store.UpsertScanSignal(sig)
@@ -353,6 +372,17 @@ func (sc *Scanner) recordPeak(p DetectedPeak, cfg datastore.Config) (*datastore.
 		sig.BandRegion = reg
 	}
 
+	// Run deterministic Stage 0/1/3 classification immediately (preserves existing Features if already captured)
+	var baseline []datastore.BaselineEntry
+	if sc.store != nil {
+		baseline = sc.store.GetScanBaseline()
+	}
+	var existingFeat *dsp.SignalFeatures
+	if sig.HasFeatures && sig.Features != nil {
+		existingFeat = sig.Features
+	}
+	applyClassificationResult(sig, ClassifySignal(sig, cfg, baseline, existingFeat, "ja"))
+
 	if sc.store != nil {
 		_ = sc.store.UpsertScanSignal(sig)
 	}
@@ -378,9 +408,66 @@ func (sc *Scanner) notifySignal(sig *datastore.ScanSignal) {
 	}
 }
 
-// captureSpectrogram tunes to (targetFreqHz - 100 kHz) to avoid the DC spike and records
-// a narrowband (±50 kHz) waterfall spectrogram PNG image.
-func (sc *Scanner) captureSpectrogram(ctx context.Context, sub chan []byte, targetFreqHz, sampleRate, durationSec int, dataDir string) (string, error) {
+// applyClassificationResult copies Stage 0-3 fields onto a ScanSignal without overwriting manual overrides.
+func applyClassificationResult(sig *datastore.ScanSignal, res ClassificationResult) {
+	sig.LogicEvaluated = true
+	sig.LogicStage = res.Stage
+	sig.LogicStatus = res.Status
+	sig.LogicLabel = res.Label
+	sig.LogicModulation = res.Modulation
+	sig.LogicConfidence = res.Confidence
+	sig.AnomalyScore = res.AnomalyScore
+	sig.SpuriousReason = res.SpuriousReason
+	sig.NeedsLLM = res.NeedsLLM
+	if res.HasFeatures && res.Features != nil {
+		cp := *res.Features
+		sig.HasFeatures = true
+		sig.Features = &cp
+	}
+	// Only populate primary status/label when user has not manually overridden it and LLM hasn't already classified it
+	if sig.ClassificationSrc != "manual" && sig.ClassificationSrc != "llm" {
+		sig.ClassificationSrc = "logic"
+		if res.Status == "known" || res.Status == "noise" {
+			sig.AIAnalyzed = true
+			sig.AIStatus = res.Status
+			sig.AILabel = res.Label
+			sig.AIConfidence = "high"
+		} else if res.Status == "candidate" && sig.AIStatus == "" {
+			sig.AILabel = res.Label
+			sig.AIConfidence = "medium"
+		}
+	}
+}
+
+func (sc *Scanner) applyFeaturesAndMatch(sig *datastore.ScanSignal, cfg datastore.Config, feat *dsp.SignalFeatures) {
+	if sig == nil || feat == nil {
+		return
+	}
+	var baseline []datastore.BaselineEntry
+	if sc.store != nil {
+		baseline = sc.store.GetScanBaseline()
+	}
+	res := ClassifySignal(sig, cfg, baseline, feat, "ja")
+	applyClassificationResult(sig, res)
+
+	sc.mu.Lock()
+	reg := sc.decoderRegistry
+	sc.mu.Unlock()
+	if reg != nil {
+		if dec, score := reg.BestMatch(*feat, 0.50); dec != nil {
+			sig.DecoderID = dec.ID()
+			sig.DecoderMatchScore = score
+			sig.OutputKind = dec.OutputKind()
+			if sig.DecodeStatus != "verified" {
+				sig.DecodeStatus = "candidate"
+			}
+		}
+	}
+}
+
+// captureSpectrogramWithFeatures tunes to (targetFreqHz - 100 kHz) to avoid the DC spike,
+// extracts Stage 2 AMC features from the initial I/Q buffer, and saves a ±50 kHz waterfall PNG.
+func (sc *Scanner) captureSpectrogramWithFeatures(ctx context.Context, sub chan []byte, targetFreqHz, sampleRate, durationSec int, dataDir string) (string, *dsp.SignalFeatures, error) {
 	if durationSec <= 0 {
 		durationSec = 10
 	}
@@ -393,13 +480,12 @@ func (sc *Scanner) captureSpectrogram(ctx context.Context, sub chan []byte, targ
 		tunedFreq = targetFreqHz + SpectrogramOffsetHz
 	}
 	if err := sc.sdr.SetCenterFreq(tunedFreq); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !drainSettlingChunks(ctx, sub, 120*time.Millisecond) {
-		return "", ctx.Err()
+		return "", nil, ctx.Err()
 	}
 
-	// Calculate bin slice corresponding to [targetFreqHz - 50kHz, targetFreqHz + 50kHz]
 	binWidthHz := float64(sampleRate) / float64(DefaultFFTSize)
 	centerBin := DefaultFFTSize / 2
 	offsetBins := int(math.Round(float64(targetFreqHz-tunedFreq) / binWidthHz))
@@ -421,6 +507,7 @@ func (sc *Scanner) captureSpectrogram(ctx context.Context, sub chan []byte, targ
 	defer deadline.Stop()
 
 	var frames [][]float64
+	var feat *dsp.SignalFeatures
 	for {
 		select {
 		case <-ctx.Done():
@@ -430,6 +517,15 @@ func (sc *Scanner) captureSpectrogram(ctx context.Context, sub chan []byte, targ
 		case buf, ok := <-sub:
 			if !ok {
 				goto render
+			}
+			// Extract Stage 2 AMC features from the first valid chunk (up to 32768 samples)
+			if feat == nil && len(buf) >= 2048 {
+				iq := dsp.BytesToComplex64(buf)
+				if len(iq) > 32768 {
+					iq = iq[:32768]
+				}
+				f := dsp.ExtractSignalFeatures(iq, sampleRate, targetFreqHz, float64(targetFreqHz-tunedFreq))
+				feat = &f
 			}
 			spec := dsp.CalculateRawPowerSpectrumDB(buf, DefaultFFTSize)
 			if sliceEnd < len(spec) && sliceStart <= sliceEnd {
@@ -445,15 +541,15 @@ func (sc *Scanner) captureSpectrogram(ctx context.Context, sub chan []byte, targ
 
 render:
 	if len(frames) < 4 {
-		return "", fmt.Errorf("insufficient spectrogram frames (%d)", len(frames))
+		return "", feat, fmt.Errorf("insufficient spectrogram frames (%d)", len(frames))
 	}
 	fileName := fmt.Sprintf("spec_%d_%s.png", targetFreqHz, time.Now().Format("20060102_150405"))
 	outPath := filepath.Join(dataDir, "scans", fileName)
 	if err := dsp.RenderSpectrogramPNG(frames, outPath, 0, 0); err != nil {
-		return "", err
+		return "", feat, err
 	}
 	logger.Infof("SCANNER", "Saved spectrogram for %.4f MHz (%d frames) -> %s", float64(targetFreqHz)/1e6, len(frames), outPath)
-	return outPath, nil
+	return outPath, feat, nil
 }
 
 func drainSettlingChunks(ctx context.Context, sub chan []byte, d time.Duration) bool {

@@ -11,8 +11,13 @@
   import { i18n } from '../i18n.svelte.js'
   import ScanOverviewChart from './ScanOverviewChart.svelte'
   import WeeklyHourlyHeatmap from './WeeklyHourlyHeatmap.svelte'
+  import DecodableSignalsPanel from './DecodableSignalsPanel.svelte'
+  import DecodedDataViewer from './DecodedDataViewer.svelte'
 
   let { onOpenInSDR = () => {} } = $props()
+
+  let subTab = $state('signals') // signals | decodable | decoded
+  let decoderStatus = $state({ state: 'idle' })
 
   let signals = $state([])
   let status = $state({
@@ -141,12 +146,14 @@
   async function loadAll() {
     if (!window.go?.main?.App) return
     try {
-      const [sigs, st] = await Promise.all([
+      const [sigs, st, dst] = await Promise.all([
         window.go.main.App.GetScanSignals(),
-        window.go.main.App.GetScannerStatus()
+        window.go.main.App.GetScannerStatus(),
+        window.go.main.App.GetDecoderStatus?.()
       ])
       if (Array.isArray(sigs)) signals = sigs
       if (st) status = st
+      if (dst) decoderStatus = dst
     } catch (err) {
       console.error('Failed to load scanner data:', err)
     }
@@ -157,6 +164,9 @@
     if (window.runtime?.EventsOn) {
       window.runtime.EventsOn('scan_status', (st) => {
         if (st) status = st
+      })
+      window.runtime.EventsOn('decoder_status', (st) => {
+        if (st) decoderStatus = st
       })
       window.runtime.EventsOn('scan_signal', (sig) => {
         if (!sig) return
@@ -346,6 +356,26 @@
     actionMsg = await window.go.main.App.SetScanSignalStatus(sig.id, newStatus)
   }
 
+  async function reclassifyLogic() {
+    if (!window.go?.main?.App?.ReclassifyAllScanSignalsWithLogic) return
+    const res = await window.go.main.App.ReclassifyAllScanSignalsWithLogic(i18n.currentLocale)
+    if (res?.ok) {
+      actionMsg = `Logic: known=${res.known}, candidate=${res.candidate}, noise=${res.noise}, unknown(LLM)=${res.unknown}`
+      await loadAll()
+    } else {
+      actionMsg = res?.error || 'Re-classification failed'
+    }
+  }
+
+  async function analyzeUnknownOnly() {
+    const ids = signals.filter((s) => s.needs_llm || s.ai_status === 'unknown').map((s) => s.id)
+    if (ids.length === 0) {
+      actionMsg = 'No unknown signals requiring LLM'
+      return
+    }
+    await runBatchAI(ids)
+  }
+
   function getAlloc(sig) {
     if (!sig) return '-'
     if (i18n.currentLocale === 'en') {
@@ -447,6 +477,23 @@
       {/if}
 
       <button
+        onclick={reclassifyLogic}
+        class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all"
+      >
+        <RefreshCw class="w-3.5 h-3.5" />
+        {i18n.t('scanner.reclassifyLogic')}
+      </button>
+
+      <button
+        onclick={analyzeUnknownOnly}
+        disabled={aiProgress.active}
+        class="px-3 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-indigo-300 border border-indigo-500/30 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all"
+      >
+        <Sparkles class="w-3.5 h-3.5" />
+        {i18n.t('scanner.analyzeUnknownOnly')}
+      </button>
+
+      <button
         onclick={() => runBatchAI(Array.from(selectedIds))}
         disabled={selectedIds.size === 0 || aiProgress.active}
         class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-indigo-600/20 cursor-pointer transition-all"
@@ -499,6 +546,73 @@
     </div>
   {/if}
 
+  <!-- Active Decoder Status Banner (visible on ALL sub-tabs) -->
+  {#if decoderStatus?.state === 'decoding' || decoderStatus?.state === 'probing' || decoderStatus?.state === 'preempted'}
+    <div class="bg-slate-900/90 border {decoderStatus.state === 'preempted' ? 'border-rose-500/40' : 'border-emerald-500/40'} rounded-xl px-4 py-2 flex items-center justify-between gap-3 shrink-0">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <Activity class="w-4 h-4 {decoderStatus.state === 'preempted' ? 'text-rose-400' : 'text-emerald-400 animate-pulse'} shrink-0" />
+        <div class="text-xs min-w-0 truncate">
+          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase mr-1.5 {decoderStatus.state === 'preempted' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}">
+            {decoderStatus.state}
+          </span>
+          <span class="font-bold text-slate-100">{decoderStatus.decoder_name || decoderStatus.decoder_id}</span>
+          {#if decoderStatus.freq_hz}
+            <span class="font-mono text-cyan-300 ml-1.5">{(decoderStatus.freq_hz / 1e6).toFixed(3)} MHz</span>
+          {/if}
+          {#if decoderStatus.sample_rate_hz}
+            <span class="text-[10px] font-mono text-slate-400 ml-1.5">({(decoderStatus.sample_rate_hz / 1e6).toFixed(2)} MSPS)</span>
+          {/if}
+          <span class="ml-2 text-slate-300">{decoderStatus.last_message}</span>
+        </div>
+      </div>
+      {#if decoderStatus.state === 'decoding' || decoderStatus.state === 'probing'}
+        <button
+          onclick={async () => { if (window.go?.main?.App?.StopDecoderCapture) actionMsg = await window.go.main.App.StopDecoderCapture() }}
+          class="px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+        >
+          <Square class="w-3 h-3" />
+          {i18n.t('scanner.stopScan')}
+        </button>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Sub-Tab Switcher: All Signals | Decodable Signals | Decoded Data -->
+  <div class="flex items-center gap-1.5 border-b border-slate-800 pb-2 shrink-0">
+    <button
+      onclick={() => subTab = 'signals'}
+      class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors {subTab === 'signals' ? 'bg-cyan-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}"
+    >
+      {i18n.t('scanner.tabSignals')} ({signals.length})
+    </button>
+    <button
+      onclick={() => subTab = 'decodable'}
+      class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors {subTab === 'decodable' ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}"
+    >
+      {i18n.t('scanner.tabDecodable')}
+    </button>
+    <button
+      onclick={() => subTab = 'decoded'}
+      class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors {subTab === 'decoded' ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}"
+    >
+      {i18n.t('scanner.tabDecoded')}
+    </button>
+  </div>
+
+  {#if subTab === 'decodable'}
+    <div class="flex-1 min-h-0 overflow-hidden">
+      <DecodableSignalsPanel
+        {signals}
+        {decoderStatus}
+        onAction={(msg) => actionMsg = msg}
+        onOpenDataTab={() => subTab = 'decoded'}
+      />
+    </div>
+  {:else if subTab === 'decoded'}
+    <div class="flex-1 min-h-0 overflow-hidden">
+      <DecodedDataViewer />
+    </div>
+  {:else}
   <!-- Filter & Summary Bar -->
   <div class="flex flex-wrap items-center justify-between gap-3 shrink-0">
     <div class="flex items-center gap-2 flex-wrap">
@@ -788,7 +902,7 @@
                       {#if sig.ai_status === 'unknown'}
                         <span
                           class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 leading-4 whitespace-nowrap"
-                          title={sig.ai_label || i18n.t('scanner.statusUnknownShort')}
+                          title={`${sig.classification_src === 'logic' ? '[Logic] ' : ''}${sig.ai_label || i18n.t('scanner.statusUnknownShort')}${sig.logic_confidence ? ` (${sig.logic_confidence}%)` : ''}`}
                         >
                           <HelpCircle class="w-2.5 h-2.5 shrink-0" />
                           {i18n.t('scanner.statusUnknownShort')}
@@ -796,18 +910,46 @@
                       {:else if sig.ai_status === 'noise'}
                         <span
                           class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-slate-800/80 text-slate-400 border border-slate-700/60 leading-4 whitespace-nowrap"
-                          title={sig.ai_label || i18n.t('scanner.statusNoiseShort')}
+                          title={`${sig.classification_src === 'logic' ? '[Logic] ' : ''}${sig.ai_label || i18n.t('scanner.statusNoiseShort')}${sig.logic_confidence ? ` (${sig.logic_confidence}%)` : ''}`}
                         >
                           <VolumeX class="w-2.5 h-2.5 shrink-0" />
                           {i18n.t('scanner.statusNoiseShort')}
+                          {#if sig.classification_src === 'logic'}<span class="opacity-60 font-mono">{sig.logic_confidence}%</span>{/if}
                         </span>
                       {:else}
                         <span
                           class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 leading-4 whitespace-nowrap"
-                          title={sig.ai_label || i18n.t('scanner.statusKnownShort')}
+                          title={`${sig.classification_src === 'logic' ? '[Logic] ' : ''}${sig.ai_label || i18n.t('scanner.statusKnownShort')}${sig.logic_confidence ? ` (${sig.logic_confidence}%)` : ''}`}
                         >
                           <CheckCircle2 class="w-2.5 h-2.5 shrink-0" />
                           {i18n.t('scanner.statusKnownShort')}
+                          {#if sig.classification_src === 'logic'}<span class="opacity-60 font-mono">{sig.logic_confidence}%</span>{/if}
+                        </span>
+                      {/if}
+                    {:else if sig.logic_evaluated}
+                      {#if sig.logic_status === 'unknown'}
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 leading-4 whitespace-nowrap"
+                          title={`[Logic] ${sig.logic_label || ''} (${sig.logic_confidence || 0}%)`}
+                        >
+                          <HelpCircle class="w-2.5 h-2.5 shrink-0" />
+                          {i18n.t('scanner.statusUnknownShort')}
+                          <span class="opacity-70 font-mono">{sig.logic_confidence || 0}%</span>
+                        </span>
+                      {:else if sig.logic_status === 'candidate'}
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 leading-4 whitespace-nowrap"
+                          title={`[Logic] ${sig.logic_label || ''} (${sig.logic_confidence || 0}%)`}
+                        >
+                          {i18n.t('scanner.candidate')}
+                          <span class="opacity-70 font-mono">{sig.logic_confidence || 0}%</span>
+                        </span>
+                      {:else}
+                        <span
+                          class="inline-flex items-center gap-1 px-1.5 py-0 rounded-full text-[10px] font-bold bg-slate-800/80 text-slate-300 border border-slate-700/60 leading-4 whitespace-nowrap"
+                          title={`[Logic] ${sig.logic_label || ''} (${sig.logic_confidence || 0}%)`}
+                        >
+                          {sig.logic_status} {sig.logic_confidence || 0}%
                         </span>
                       {/if}
                     {:else}
@@ -979,4 +1121,5 @@
       </div>
     {/if}
   </div>
+  {/if}
 </div>

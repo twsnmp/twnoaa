@@ -58,7 +58,11 @@ func (a *App) startIdleScannerScheduler() {
 			isManual := a.manualMonitor
 			isScanning := a.scanning
 			a.scanMu.Unlock()
-			if isManual || isScanning {
+			a.decoderMu.Lock()
+			isDecoding := a.decoderActive
+			paused := a.pausedDecoder
+			a.decoderMu.Unlock()
+			if isManual || isScanning || isDecoding {
 				continue
 			}
 
@@ -68,6 +72,16 @@ func (a *App) startIdleScannerScheduler() {
 			}
 			if soon, reason := a.isRecordablePassImminent(cfg, time.Duration(preemptMin)*time.Minute); soon {
 				logger.Debugf("SCANNER", "Deferring idle scan: %s", reason)
+				continue
+			}
+
+			// Priority 2: Auto-resume a decoder paused by a satellite pass (AOS preemption)
+			if paused != nil {
+				logger.Infof("DECODER", "Auto-resuming paused decoder %s at %.3f MHz after satellite pass", paused.decoderID, float64(paused.freqHz)/1e6)
+				a.decoderMu.Lock()
+				a.pausedDecoder = nil
+				a.decoderMu.Unlock()
+				_ = a.startDecoderInternal(paused.decoderID, paused.freqHz, false)
 				continue
 			}
 
@@ -109,6 +123,13 @@ func (a *App) startScanInternal(baselineMode bool) error {
 	a.recMu.Unlock()
 	if isRec {
 		return fmt.Errorf("satellite recording is in progress")
+	}
+
+	a.decoderMu.Lock()
+	isDecoding := a.decoderActive
+	a.decoderMu.Unlock()
+	if isDecoding {
+		return fmt.Errorf("decoder capture is active (Priority 2) — stop decoder before scanning")
 	}
 
 	a.scanMu.Lock()
@@ -480,6 +501,8 @@ func (a *App) runBatchScanAnalysis(
 		sig.AIConfidence = res.Confidence
 		sig.AIAnalysis = res.AnalysisMD
 		sig.AIAnalysisDate = time.Now()
+		sig.ClassificationSrc = "llm"
+		sig.NeedsLLM = false
 		_ = a.store.UpsertScanSignal(sig)
 		succeeded++
 
@@ -517,6 +540,8 @@ func (a *App) SetScanSignalStatus(id string, status string) string {
 	}
 	sig.AIAnalyzed = true
 	sig.AIStatus = status
+	sig.ClassificationSrc = "manual"
+	sig.NeedsLLM = false
 	if sig.AIConfidence == "" {
 		sig.AIConfidence = "high"
 	}

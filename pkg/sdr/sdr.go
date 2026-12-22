@@ -263,6 +263,51 @@ func (s *SDR) IsSimulation() bool {
 	return s.simulationMode
 }
 
+func (s *SDR) SampleRate() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sampleRate
+}
+
+func (s *SDR) CenterFreq() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.centerFreq
+}
+
+// SetSampleRate updates the hardware/simulation sample rate dynamically and resets USB buffers.
+func (s *SDR) SetSampleRate(rate int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if rate <= 0 {
+		return fmt.Errorf("invalid sample rate: %d", rate)
+	}
+	if s.sampleRate == rate {
+		return nil
+	}
+	s.sampleRate = rate
+
+	if s.device != nil && s.isStreaming && !s.simulationMode {
+		if err := s.device.SetSampleRate(rate); err != nil {
+			logger.Errorf("SDR", "Failed to set sample rate to %d Hz: %v", rate, err)
+			return err
+		}
+		_ = s.device.ResetBuffer()
+		logger.Infof("SDR", "Sample rate updated dynamically: %d Hz", rate)
+	}
+	return nil
+}
+
+// ResetBuffer flushes stale samples from the RTL-SDR hardware USB buffer.
+func (s *SDR) ResetBuffer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.device != nil && s.isStreaming && !s.simulationMode {
+		_ = s.device.ResetBuffer()
+	}
+}
+
 func (s *SDR) runHardwareLoop() {
 	defer s.loopWg.Done()
 	// Use 512 KB USB bulk transfer blocks (~126ms at 2.08 MSPS) with a pre-allocated ring buffer

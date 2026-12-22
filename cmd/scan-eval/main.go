@@ -15,6 +15,7 @@ import (
 
 	"twnoaa/pkg/ai"
 	"twnoaa/pkg/datastore"
+	"twnoaa/pkg/scanner"
 )
 
 type benchmarkCase struct {
@@ -245,6 +246,7 @@ func runEval(args []string) {
 	dbFlag := fs.String("db", "", "Path to DB for loading LLM config (optional)")
 	langFlag := fs.String("lang", "ja", "Analysis language (ja|en)")
 	runLLM := fs.Bool("run-llm", false, "Actually call configured LLM API for each benchmark case")
+	logicOnly := fs.Bool("logic-only", false, "Run Stage 0-3 deterministic logic classification offline")
 	limitFlag := fs.Int("limit", 0, "Max cases to evaluate (0 = all)")
 	delayFlag := fs.Duration("delay", 2*time.Second, "Delay between LLM calls")
 	_ = fs.Parse(args)
@@ -287,6 +289,28 @@ func runEval(args []string) {
 	}
 
 	isEN := strings.ToLower(*langFlag) == "en"
+	if *logicOnly {
+		fmt.Printf("Running Stage 0-3 logic-only evaluation on %d cases (%s)\n\n", len(cases), *benchFlag)
+		stats := map[string]int{}
+		skipLLM := 0
+		for _, c := range cases {
+			sig := c.Signal
+			res := scanner.ClassifySignal(&sig, cfg, nil, nil, *langFlag)
+			stats[res.Status]++
+			if !res.NeedsLLM {
+				skipLLM++
+			}
+			fmt.Printf("[exp=%-7s -> logic=%-9s (%3d%%) llm=%-5v] %9.4f MHz | %s\n",
+				c.ExpectedStatus, res.Status, res.Confidence, res.NeedsLLM, float64(sig.FreqHz)/1e6, res.Label)
+		}
+		fmt.Printf("\n=== Logic-Only Summary ===\n")
+		fmt.Printf("Total: %d | known=%d | candidate=%d | noise=%d | unknown(LLM)=%d\n",
+			len(cases), stats["known"], stats["candidate"], stats["noise"], stats["unknown"])
+		if len(cases) > 0 {
+			fmt.Printf("LLM Calls Avoided: %d / %d (%.1f%%)\n", skipLLM, len(cases), float64(skipLLM)*100/float64(len(cases)))
+		}
+		return
+	}
 	if !*runLLM {
 		for _, c := range cases {
 			sig := c.Signal

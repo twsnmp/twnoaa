@@ -17,6 +17,9 @@ type knownChannel struct {
 
 var standardKnownChannels = []knownChannel{
 	{FreqHz: 121500000, ToleranceHz: 25000, NameEN: "Aviation Emergency (121.5 MHz)", NameJA: "航空緊急周波数 (121.5 MHz)"},
+	{FreqHz: 131250000, ToleranceHz: 15000, NameEN: "ACARS Aviation Data (131.25 MHz)", NameJA: "航空データ通信 ACARS (131.25 MHz)"},
+	{FreqHz: 131450000, ToleranceHz: 15000, NameEN: "ACARS Aviation Data (131.45 MHz)", NameJA: "航空データ通信 ACARS (131.45 MHz)"},
+	{FreqHz: 131550000, ToleranceHz: 15000, NameEN: "ACARS Aviation Data (131.55 MHz)", NameJA: "航空データ通信 ACARS (131.55 MHz)"},
 	{FreqHz: 137100000, ToleranceHz: 25000, NameEN: "NOAA-19 Weather Satellite APT", NameJA: "NOAA-19 気象衛星 APT"},
 	{FreqHz: 137620000, ToleranceHz: 25000, NameEN: "NOAA-15 Weather Satellite APT", NameJA: "NOAA-15 気象衛星 APT"},
 	{FreqHz: 137900000, ToleranceHz: 25000, NameEN: "METEOR-M2 LRPT / NOAA-18 APT", NameJA: "METEOR-M2 LRPT / NOAA-18 APT"},
@@ -29,6 +32,7 @@ var standardKnownChannels = []knownChannel{
 	{FreqHz: 156800000, ToleranceHz: 15000, NameEN: "Marine VHF Ch.16 Distress/Calling", NameJA: "国際VHF Ch.16 (海上遭難・呼出)"},
 	{FreqHz: 161975000, ToleranceHz: 15000, NameEN: "AIS Maritime Ch.1 (161.975 MHz)", NameJA: "船舶自動識別 AIS Ch.1 (161.975 MHz)"},
 	{FreqHz: 162025000, ToleranceHz: 15000, NameEN: "AIS Maritime Ch.2 (162.025 MHz)", NameJA: "船舶自動識別 AIS Ch.2 (162.025 MHz)"},
+	{FreqHz: 404500000, ToleranceHz: 1500000, NameEN: "Meteorological Radiosonde (403-406 MHz)", NameJA: "気象ゾンデ テレメトリ (403-406 MHz)"},
 	{FreqHz: 437800000, ToleranceHz: 15000, NameEN: "ISS Cross-Band Repeater (437.80 MHz)", NameJA: "ISS クロスバンドレピータ (437.80 MHz)"},
 	{FreqHz: 1090000000, ToleranceHz: 200000, NameEN: "ADS-B Aircraft Transponder (1090 MHz)", NameJA: "航空機 ADS-B トランスポンダ (1090 MHz)"},
 	{FreqHz: 1575420000, ToleranceHz: 500000, NameEN: "GNSS GPS L1 / QZSS (1575.42 MHz)", NameJA: "測位衛星 GPS L1 / みちびき (1575.42 MHz)"},
@@ -43,7 +47,7 @@ type SignalExpectationCheck struct {
 	PromptSummary string
 }
 
-// MatchClockSpurious checks if freqHz is close to a harmonic of common RTL-SDR (28.8 MHz) or USB/PC (48 MHz) clocks.
+// MatchClockSpurious checks if freqHz is close to a harmonic of common RTL-SDR (28.8 MHz) or USB/PC (48 MHz / 480 MHz) clocks.
 func MatchClockSpurious(freqHz int, bwHz int, flatness float64, isEN bool) string {
 	// Clock harmonics typically appear as very sharp, narrowband CW spikes
 	if bwHz > 15000 || (flatness > 0 && flatness >= 0.08) {
@@ -57,6 +61,7 @@ func MatchClockSpurious(freqHz int, bwHz int, flatness float64, isEN bool) strin
 	}{
 		{28800000, "RTL-SDR 水晶発振子 (28.8 MHz)", "RTL-SDR Crystal Oscillator (28.8 MHz)"},
 		{48000000, "USB/PC クロック (48.0 MHz)", "USB/PC Clock (48.0 MHz)"},
+		{480000000, "USB 2.0 高速クロック (480.0 MHz)", "USB 2.0 High-Speed Clock (480.0 MHz)"},
 	}
 	for _, clk := range clocks {
 		n := (freqHz + clk.baseHz/2) / clk.baseHz

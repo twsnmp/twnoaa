@@ -9,14 +9,18 @@ import (
 	"sync"
 	"time"
 
+	"twnoaa/pkg/dsp"
+
 	bolt "go.etcd.io/bbolt"
 )
 
 var (
-	bucketConfig       = []byte("config")
-	bucketRecords      = []byte("records")
-	bucketScanSignals  = []byte("scan_signals")
-	bucketScanBaseline = []byte("scan_baseline")
+	bucketConfig          = []byte("config")
+	bucketRecords         = []byte("records")
+	bucketScanSignals     = []byte("scan_signals")
+	bucketScanBaseline    = []byte("scan_baseline")
+	bucketDecodedRecords  = []byte("decoded_records")
+	bucketDecoderMonitors = []byte("decoder_monitors")
 
 	configKey   = []byte("system")
 	baselineKey = []byte("spurious_list")
@@ -66,6 +70,11 @@ type Config struct {
 	ScanPreemptMinutes int     `json:"scan_preempt_minutes"`
 	ScanCaptureSec     int     `json:"scan_capture_sec"`
 	ScanRegion         string  `json:"scan_region"` // "auto" | "jp" | "us" | "eu" | "itu_r3"
+
+	// Logic-First Classification & Decoder Discovery settings
+	AutoLogicClassify bool `json:"auto_logic_classify"`
+	LLMOnlyUnknown    bool `json:"llm_only_unknown"`
+	AutoProbeEnable   bool `json:"auto_probe_enable"`
 }
 
 // ScanSignal represents an aggregated artificial RF signal discovered during idle spectrum scanning.
@@ -94,6 +103,56 @@ type ScanSignal struct {
 	AIAnalysis            string    `json:"ai_analysis,omitempty"`
 	AIAnalysisDate        time.Time `json:"ai_analysis_date,omitempty"`
 	PendingReobserve      bool      `json:"pending_reobserve,omitempty"`
+
+	// Logic-First Classification (Stage 0-3)
+	LogicEvaluated    bool                `json:"logic_evaluated,omitempty"`
+	LogicStage        int                 `json:"logic_stage,omitempty"`        // 0-3
+	LogicStatus       string              `json:"logic_status,omitempty"`       // "known"|"candidate"|"unknown"|"noise"
+	LogicLabel        string              `json:"logic_label,omitempty"`
+	LogicModulation   string              `json:"logic_modulation,omitempty"`
+	LogicConfidence   int                 `json:"logic_confidence,omitempty"`   // 0-100
+	AnomalyScore      int                 `json:"anomaly_score,omitempty"`      // 0-100
+	SpuriousReason    string              `json:"spurious_reason,omitempty"`
+	ClassificationSrc string              `json:"classification_src,omitempty"` // "logic"|"llm"|"manual"
+	NeedsLLM          bool                `json:"needs_llm,omitempty"`
+	HasFeatures       bool                `json:"has_features,omitempty"`
+	Features          *dsp.SignalFeatures `json:"features,omitempty"`
+
+	// Decoder Discovery & Quick-Probe Verification
+	DecoderID         string    `json:"decoder_id,omitempty"`
+	DecoderMatchScore float64   `json:"decoder_match_score,omitempty"`
+	DecodeStatus      string    `json:"decode_status,omitempty"` // ""|"candidate"|"verified"|"failed"
+	ProbeConfidence   float64   `json:"probe_confidence,omitempty"`
+	ProbeCheckedAt    time.Time `json:"probe_checked_at,omitempty"`
+	OutputKind        string    `json:"output_kind,omitempty"` // "map"|"timeseries"|"textlog"|"image"
+	MonitorEnabled    bool      `json:"monitor_enabled,omitempty"`
+}
+
+// DecodedRecord is the unified structured record produced by any SignalDecoder plugin.
+// Raw Lat/Lon are always persisted for future map integrations.
+type DecodedRecord struct {
+	ID         string         `json:"id"`
+	Timestamp  time.Time      `json:"timestamp"`
+	DecoderID  string         `json:"decoder_id"`
+	FreqHz     int            `json:"freq_hz"`
+	EntityID   string         `json:"entity_id"`
+	HasLoc     bool           `json:"has_loc"`
+	Lat        float64        `json:"lat,omitempty"`
+	Lon        float64        `json:"lon,omitempty"`
+	AltitudeM  float64        `json:"altitude_m,omitempty"`
+	Summary    string         `json:"summary"`
+	OutputKind string         `json:"output_kind"`
+	Payload    map[string]any `json:"payload"`
+}
+
+// DecoderMonitorEntry represents a frequency registered for idle-time decoder monitoring.
+type DecoderMonitorEntry struct {
+	ID        string    `json:"id"`
+	DecoderID string    `json:"decoder_id"`
+	FreqHz    int       `json:"freq_hz"`
+	Label     string    `json:"label"`
+	Enabled   bool      `json:"enabled"`
+	LastRunAt time.Time `json:"last_run_at,omitempty"`
 }
 
 // BaselineEntry represents a self-generated spurious frequency recorded during dummy-load calibration.
@@ -205,7 +264,7 @@ func NewStorePath(baseDir string) (*Store, error) {
 
 func (s *Store) initBuckets(baseDir string) error {
 	return s.conn.Update(func(tx *bolt.Tx) error {
-		buckets := [][]byte{bucketConfig, bucketRecords, bucketScanSignals, bucketScanBaseline}
+		buckets := [][]byte{bucketConfig, bucketRecords, bucketScanSignals, bucketScanBaseline, bucketDecodedRecords, bucketDecoderMonitors}
 		for _, b := range buckets {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return fmt.Errorf("failed to create bucket %s: %w", b, err)
@@ -637,4 +696,192 @@ func (s *Store) SaveScanBaseline(entries []BaselineEntry) error {
 		}
 		return b.Put(baselineKey, data)
 	})
+}
+
+const maxDecodedRecords = 10000
+
+// SaveDecodedRecord persists a DecodedRecord and trims oldest entries beyond maxDecodedRecords.
+func (s *Store) SaveDecodedRecord(rec *DecodedRecord) error {
+	if s == nil || s.conn == nil {
+		return fmt.Errorf("datastore is not initialized")
+	}
+	if rec == nil {
+		return fmt.Errorf("decoded record is nil")
+	}
+	if rec.Timestamp.IsZero() {
+		rec.Timestamp = time.Now()
+	}
+	if rec.ID == "" {
+		rec.ID = fmt.Sprintf("%s_%s_%s", rec.Timestamp.UTC().Format("20060102T150405.000000000Z"), rec.DecoderID, rec.EntityID)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.conn.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(bucketDecodedRecords)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(rec.ID), data); err != nil {
+			return err
+		}
+		// Trim oldest records if bucket exceeds cap
+		stats := b.Stats()
+		if stats.KeyN > maxDecodedRecords {
+			excess := stats.KeyN - maxDecodedRecords
+			c := b.Cursor()
+			for k, _ := c.First(); k != nil && excess > 0; k, _ = c.Next() {
+				_ = c.Delete()
+				excess--
+			}
+		}
+		return nil
+	})
+}
+
+// GetDecodedRecords returns decoded records sorted newest first, optionally filtered by decoderID.
+func (s *Store) GetDecodedRecords(decoderID string, limit int) []*DecodedRecord {
+	if s == nil || s.conn == nil {
+		return []*DecodedRecord{}
+	}
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	records := make([]*DecodedRecord, 0)
+	_ = s.conn.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketDecodedRecords)
+		if b == nil {
+			return nil
+		}
+		c := b.Cursor()
+		for k, v := c.Last(); k != nil && len(records) < limit; k, v = c.Prev() {
+			var rec DecodedRecord
+			if err := json.Unmarshal(v, &rec); err == nil {
+				if decoderID == "" || rec.DecoderID == decoderID {
+					records = append(records, &rec)
+				}
+			}
+		}
+		return nil
+	})
+	return records
+}
+
+// ClearDecodedRecords removes decoded records (all if decoderID is empty, else only matching decoderID).
+func (s *Store) ClearDecodedRecords(decoderID string) error {
+	if s == nil || s.conn == nil {
+		return fmt.Errorf("datastore is not initialized")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.conn.Update(func(tx *bolt.Tx) error {
+		if decoderID == "" {
+			if tx.Bucket(bucketDecodedRecords) != nil {
+				if err := tx.DeleteBucket(bucketDecodedRecords); err != nil {
+					return err
+				}
+			}
+			_, err := tx.CreateBucketIfNotExists(bucketDecodedRecords)
+			return err
+		}
+		b := tx.Bucket(bucketDecodedRecords)
+		if b == nil {
+			return nil
+		}
+		var toDelete [][]byte
+		_ = b.ForEach(func(k, v []byte) error {
+			var rec DecodedRecord
+			if err := json.Unmarshal(v, &rec); err == nil && rec.DecoderID == decoderID {
+				kc := make([]byte, len(k))
+				copy(kc, k)
+				toDelete = append(toDelete, kc)
+			}
+			return nil
+		})
+		for _, k := range toDelete {
+			if err := b.Delete(k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// UpsertDecoderMonitor saves a decoder monitor registration.
+func (s *Store) UpsertDecoderMonitor(entry *DecoderMonitorEntry) error {
+	if s == nil || s.conn == nil {
+		return fmt.Errorf("datastore is not initialized")
+	}
+	if entry == nil || entry.ID == "" {
+		return fmt.Errorf("invalid decoder monitor entry")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.conn.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(bucketDecoderMonitors)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(entry.ID), data)
+	})
+}
+
+// DeleteDecoderMonitor removes a decoder monitor registration.
+func (s *Store) DeleteDecoderMonitor(id string) error {
+	if s == nil || s.conn == nil {
+		return fmt.Errorf("datastore is not initialized")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.conn.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketDecoderMonitors)
+		if b == nil {
+			return nil
+		}
+		return b.Delete([]byte(id))
+	})
+}
+
+// GetDecoderMonitors returns all saved decoder monitor entries.
+func (s *Store) GetDecoderMonitors() []*DecoderMonitorEntry {
+	if s == nil || s.conn == nil {
+		return []*DecoderMonitorEntry{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	list := make([]*DecoderMonitorEntry, 0)
+	_ = s.conn.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketDecoderMonitors)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			var e DecoderMonitorEntry
+			if err := json.Unmarshal(v, &e); err == nil {
+				list = append(list, &e)
+			}
+			return nil
+		})
+	})
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].FreqHz < list[j].FreqHz
+	})
+	return list
 }
